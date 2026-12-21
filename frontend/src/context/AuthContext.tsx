@@ -81,7 +81,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await apiRequest<void>('/api/auth/logout', {
           method: 'POST',
           body: refreshToken ? { refreshToken } : {},
-          retryOn401: false,
         });
       }
     } catch {
