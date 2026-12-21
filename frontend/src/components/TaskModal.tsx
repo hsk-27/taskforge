@@ -43,7 +43,7 @@ export function TaskModal({ open, editingTask, availableTasks, onClose, onSubmit
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [priority, setPriority] = useState(5);
-  const [maxAttempts, setMaxAttempts] = useState(3);
+  const [maxAttemptsInput, setMaxAttemptsInput] = useState('3');
   const [dependsOn, setDependsOn] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -57,13 +57,13 @@ export function TaskModal({ open, editingTask, availableTasks, onClose, onSubmit
       setTitle(editingTask.title);
       setDescription(editingTask.description);
       setPriority(editingTask.priority);
-      setMaxAttempts(editingTask.maxAttempts);
+      setMaxAttemptsInput(String(editingTask.maxAttempts));
       setDependsOn(editingTask.dependsOn);
     } else {
       setTitle('');
       setDescription('');
       setPriority(5);
-      setMaxAttempts(3);
+      setMaxAttemptsInput('3');
       setDependsOn([]);
     }
   }, [open, editingTask]);
@@ -102,11 +102,14 @@ export function TaskModal({ open, editingTask, availableTasks, onClose, onSubmit
     setError(null);
     setSubmitting(true);
     try {
+      const parsedAttempts = Number(maxAttemptsInput);
       const payload: TaskFormPayload = {
         title: title.trim(),
         description: description.trim(),
         priority,
-        maxAttempts: Math.min(10, Math.max(1, Math.round(maxAttempts) || 1)),
+        maxAttempts: Number.isFinite(parsedAttempts)
+          ? Math.min(10, Math.max(1, Math.round(parsedAttempts)))
+          : 3,
       };
       if (!dependenciesLocked) {
         payload.dependsOn = dependsOn;
@@ -201,8 +204,8 @@ export function TaskModal({ open, editingTask, availableTasks, onClose, onSubmit
                 type="number"
                 min={1}
                 max={10}
-                value={maxAttempts}
-                onChange={(e) => setMaxAttempts(Number(e.target.value) || 1)}
+                value={maxAttemptsInput}
+                onChange={(e) => setMaxAttemptsInput(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none"
               />
             </div>
