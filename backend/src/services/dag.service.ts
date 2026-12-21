@@ -44,6 +44,8 @@ const VISITED = 2;
 /**
  * Validates that proposed dependencies exist within the project and introduce no cycle.
  * Uses standard 3-color DFS over the dependency graph (task -> prerequisite tasks).
+ * Note: For single-node MongoDB without multi-document transactions, cycle validation
+ * assumes writes to interdependent edges aren't racing concurrently across two tasks.
  */
 export function validateDependencies(
   existingTasks: DagNodeRef[],
