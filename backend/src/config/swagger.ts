@@ -74,10 +74,76 @@ export const openApiSpec = {
           updatedAt: { type: 'string', format: 'date-time' },
         },
       },
+      StatusCounts: {
+        type: 'object',
+        properties: {
+          PENDING: { type: 'integer' },
+          READY: { type: 'integer' },
+          RUNNING: { type: 'integer' },
+          COMPLETED: { type: 'integer' },
+          FAILED: { type: 'integer' },
+        },
+      },
+      ProjectSummary: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          name: { type: 'string' },
+          description: { type: 'string' },
+          ownerId: { type: 'string' },
+          memberCount: { type: 'integer' },
+          currentUserRole: { type: 'string', enum: ['ADMIN', 'MEMBER', 'WORKER'] },
+          statusCounts: { $ref: '#/components/schemas/StatusCounts' },
+          createdAt: { type: 'string', format: 'date-time' },
+          updatedAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      ProjectDetail: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          name: { type: 'string' },
+          description: { type: 'string' },
+          ownerId: { type: 'string' },
+          currentUserRole: { type: 'string', enum: ['ADMIN', 'MEMBER', 'WORKER'] },
+          members: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                userId: { type: 'string' },
+                name: { type: 'string' },
+                email: { type: 'string', format: 'email' },
+                role: { type: 'string', enum: ['ADMIN', 'MEMBER', 'WORKER'] },
+              },
+            },
+          },
+          statusCounts: { $ref: '#/components/schemas/StatusCounts' },
+          createdAt: { type: 'string', format: 'date-time' },
+          updatedAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      DagNode: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          title: { type: 'string' },
+          description: { type: 'string' },
+          status: { type: 'string', enum: ['PENDING', 'READY', 'RUNNING', 'COMPLETED', 'FAILED'] },
+          priority: { type: 'integer', minimum: 1, maximum: 10 },
+          layer: { type: 'integer', minimum: 0 },
+          dependsOn: { type: 'array', items: { type: 'string' } },
+          attempts: { type: 'integer' },
+          maxAttempts: { type: 'integer' },
+          claimedBy: { type: 'string', nullable: true },
+          workerId: { type: 'string', nullable: true },
+          leaseExpiresAt: { type: 'string', format: 'date-time', nullable: true },
+        },
+      },
       DagResponse: {
         type: 'object',
         properties: {
-          nodes: { type: 'array', items: { type: 'object' } },
+          nodes: { type: 'array', items: { $ref: '#/components/schemas/DagNode' } },
           edges: {
             type: 'array',
             items: {
@@ -219,7 +285,21 @@ export const openApiSpec = {
       get: {
         tags: ['Projects'],
         summary: 'List projects the current user belongs to',
-        responses: { '200': { description: 'Projects with task status counts' } },
+        responses: {
+          '200': {
+            description: 'Projects with task status counts',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    projects: { type: 'array', items: { $ref: '#/components/schemas/ProjectSummary' } },
+                  },
+                },
+              },
+            },
+          },
+        },
       },
       post: {
         tags: ['Projects'],
@@ -239,7 +319,19 @@ export const openApiSpec = {
             },
           },
         },
-        responses: { '201': { description: 'Project created' } },
+        responses: {
+          '201': {
+            description: 'Project created',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: { project: { $ref: '#/components/schemas/ProjectDetail' } },
+                },
+              },
+            },
+          },
+        },
       },
     },
     '/api/projects/{projectId}': {
@@ -248,7 +340,17 @@ export const openApiSpec = {
         summary: 'Get project detail and members',
         parameters: [{ name: 'projectId', in: 'path', required: true, schema: { type: 'string' } }],
         responses: {
-          '200': { description: 'Project detail' },
+          '200': {
+            description: 'Project detail',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: { project: { $ref: '#/components/schemas/ProjectDetail' } },
+                },
+              },
+            },
+          },
           '403': { description: 'Not a project member' },
           '404': { description: 'Project not found' },
         },
