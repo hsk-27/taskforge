@@ -513,5 +513,82 @@ describe('TaskForge API Integration Suite', () => {
         .expect(400);
       expect(res.body.error.code).toBe('INVALID_DEPENDENCY');
     });
+
+    it('avoids duplicate members under concurrent additions and supports project edit/delete', async () => {
+      const { projectId, admin, member, outsider } = await createProjectWithRoles();
+
+      // Simultaneously add the same user 4 times with different roles.
+      await Promise.all(
+        (['MEMBER', 'WORKER', 'MEMBER', 'WORKER'] as const).map((role) =>
+          request(app)
+            .post(`/api/projects/${projectId}/members`)
+            .set('Authorization', `Bearer ${admin.accessToken}`)
+            .send({ email: 'outsider@example.com', role })
+            .expect(200)
+        )
+      );
+
+      const detailRes = await request(app)
+        .get(`/api/projects/${projectId}`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .expect(200);
+      const matches = (detailRes.body.project.members as Array<{ userId: string }>).filter(
+        (m) => m.userId === outsider.userId
+      );
+      expect(matches).toHaveLength(1);
+
+      // Member cannot update project settings; Admin can.
+      await request(app)
+        .patch(`/api/projects/${projectId}`)
+        .set('Authorization', `Bearer ${member.accessToken}`)
+        .send({ name: 'Blocked Rename' })
+        .expect(403);
+
+      const updatedRes = await request(app)
+        .patch(`/api/projects/${projectId}`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .send({ name: 'Renamed Pipeline' })
+        .expect(200);
+      expect(updatedRes.body.project.name).toBe('Renamed Pipeline');
+
+      // Delete project cascades tasks.
+      await request(app)
+        .post(`/api/projects/${projectId}/tasks`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .send({ title: 'Cascade Test Task' })
+        .expect(201);
+      await request(app)
+        .delete(`/api/projects/${projectId}`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .expect(204);
+      expect(await Task.countDocuments({ projectId })).toBe(0);
+    });
+
+    it('sorts tasks by priority (default) or createdAt (FIFO)', async () => {
+      const { projectId, admin } = await createProjectWithRoles();
+
+      const low = await request(app)
+        .post(`/api/projects/${projectId}/tasks`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .send({ title: 'Low First', priority: 2 })
+        .expect(201);
+      const high = await request(app)
+        .post(`/api/projects/${projectId}/tasks`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .send({ title: 'High Second', priority: 9 })
+        .expect(201);
+
+      const byPriority = await request(app)
+        .get(`/api/projects/${projectId}/tasks?sort=priority`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .expect(200);
+      expect(byPriority.body.tasks[0].id).toBe(high.body.task.id);
+
+      const byCreated = await request(app)
+        .get(`/api/projects/${projectId}/tasks?sort=createdAt`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .expect(200);
+      expect(byCreated.body.tasks[0].id).toBe(low.body.task.id);
+    });
   });
 });

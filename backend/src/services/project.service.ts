@@ -225,15 +225,35 @@ export async function addOrUpdateProjectMember(
     throw new AppError(400, 'CANNOT_DEMOTE_OWNER', 'The project owner must remain an ADMIN');
   }
 
-  const existingMember = project.members.find((m) => m.userId.toString() === targetIdStr);
-  if (existingMember) {
-    existingMember.role = input.role;
-  } else {
-    project.members.push({ userId: targetUser._id, role: input.role });
+  // Atomic update-or-insert prevents duplicate member rows under concurrent requests.
+  let updated = await Project.findOneAndUpdate(
+    { _id: project._id, 'members.userId': targetUser._id },
+    { $set: { 'members.$.role': input.role } },
+    { returnDocument: 'after' }
+  );
+
+  if (!updated) {
+    updated = await Project.findOneAndUpdate(
+      { _id: project._id, 'members.userId': { $ne: targetUser._id } },
+      { $push: { members: { userId: targetUser._id, role: input.role } } },
+      { returnDocument: 'after' }
+    );
   }
 
-  await project.save();
-  return formatProjectDetail(project, role);
+  if (!updated) {
+    // Another concurrent call just inserted this user; update their role atomically.
+    updated = await Project.findOneAndUpdate(
+      { _id: project._id, 'members.userId': targetUser._id },
+      { $set: { 'members.$.role': input.role } },
+      { returnDocument: 'after' }
+    );
+  }
+
+  if (!updated) {
+    throw new AppError(404, 'PROJECT_NOT_FOUND', 'Project not found');
+  }
+
+  return formatProjectDetail(updated, role);
 }
 
 export async function removeProjectMember(
@@ -246,12 +266,16 @@ export async function removeProjectMember(
     throw new AppError(400, 'CANNOT_REMOVE_OWNER', 'The project owner cannot be removed');
   }
 
-  const initialLength = project.members.length;
-  project.members = project.members.filter((m) => m.userId.toString() !== targetUserId);
-  if (project.members.length === initialLength) {
+  const targetOid = toObjectId(targetUserId, 'userId');
+  const updated = await Project.findOneAndUpdate(
+    { _id: project._id, 'members.userId': targetOid },
+    { $pull: { members: { userId: targetOid } } },
+    { returnDocument: 'after' }
+  );
+
+  if (!updated) {
     throw new AppError(404, 'MEMBER_NOT_FOUND', 'User is not a member of this project');
   }
 
-  await project.save();
-  return formatProjectDetail(project, role);
+  return formatProjectDetail(updated, role);
 }
