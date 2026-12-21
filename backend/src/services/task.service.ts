@@ -1,0 +1,591 @@
+import { env } from '../config/env.js';
+import {
+  Task,
+  type IExecutionLog,
+  type TaskDocument,
+  type TaskStatus,
+} from '../models/task.model.js';
+import { AppError } from '../utils/errors.js';
+import { toObjectId } from '../utils/objectId.js';
+import {
+  areDependenciesCompleted,
+  buildDagView,
+  MAX_EXECUTION_LOGS,
+  unlockDependentTasks,
+  validateDependencies,
+  type DagNodeRef,
+  type DagView,
+} from './dag.service.js';
+import { assertProjectAccess } from './project.service.js';
+
+export interface TaskView {
+  id: string;
+  projectId: string;
+  title: string;
+  description: string;
+  status: TaskStatus;
+  priority: number;
+  dependsOn: string[];
+  claimedBy: string | null;
+  workerId: string | null;
+  leaseExpiresAt: Date | null;
+  attempts: number;
+  maxAttempts: number;
+  executionLogs: IExecutionLog[];
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export function toTaskView(task: TaskDocument): TaskView {
+  return {
+    id: task._id.toString(),
+    projectId: task.projectId.toString(),
+    title: task.title,
+    description: task.description,
+    status: task.status,
+    priority: task.priority,
+    dependsOn: task.dependsOn.map((id) => id.toString()),
+    claimedBy: task.claimedBy ? task.claimedBy.toString() : null,
+    workerId: task.workerId,
+    leaseExpiresAt: task.leaseExpiresAt,
+    attempts: task.attempts,
+    maxAttempts: task.maxAttempts,
+    executionLogs: task.executionLogs,
+    createdAt: task.createdAt,
+    updatedAt: task.updatedAt,
+  };
+}
+
+async function loadProjectDagRefs(projectId: string): Promise<{
+  refs: DagNodeRef[];
+  statusById: Map<string, TaskStatus>;
+}> {
+  const tasks = await Task.find(
+    { projectId: toObjectId(projectId, 'projectId') },
+    { dependsOn: 1, status: 1 }
+  ).lean();
+
+  const refs: DagNodeRef[] = [];
+  const statusById = new Map<string, TaskStatus>();
+
+  for (const task of tasks) {
+    const id = task._id.toString();
+    refs.push({
+      id,
+      dependsOn: task.dependsOn.map((d) => d.toString()),
+      status: task.status,
+    });
+    statusById.set(id, task.status);
+  }
+
+  return { refs, statusById };
+}
+
+export async function listTasks(
+  projectId: string,
+  userId: string,
+  query: { status?: TaskStatus; sort: 'priority' | 'createdAt' }
+): Promise<TaskView[]> {
+  await assertProjectAccess(projectId, userId);
+
+  const filter: { projectId: ReturnType<typeof toObjectId>; status?: TaskStatus } = {
+    projectId: toObjectId(projectId, 'projectId'),
+  };
+  if (query.status) {
+    filter.status = query.status;
+  }
+
+  const sortOrder: Record<string, 1 | -1> =
+    query.sort === 'createdAt'
+      ? { createdAt: 1 }
+      : { priority: -1, createdAt: 1 };
+
+  const tasks = await Task.find(filter).sort(sortOrder);
+  return tasks.map(toTaskView);
+}
+
+export async function getTaskById(taskId: string, userId: string): Promise<TaskView> {
+  const task = await Task.findById(toObjectId(taskId, 'taskId'));
+  if (!task) {
+    throw new AppError(404, 'TASK_NOT_FOUND', 'Task not found');
+  }
+  await assertProjectAccess(task.projectId.toString(), userId);
+  return toTaskView(task);
+}
+
+export async function createTask(
+  projectId: string,
+  userId: string,
+  input: {
+    title: string;
+    description: string;
+    priority: number;
+    maxAttempts: number;
+    dependsOn: string[];
+  }
+): Promise<TaskView> {
+  await assertProjectAccess(projectId, userId, ['ADMIN', 'MEMBER']);
+
+  const { refs, statusById } = await loadProjectDagRefs(projectId);
+  const validatedDependsOn = validateDependencies(refs, '__new_task__', input.dependsOn);
+  const initialStatus: TaskStatus = areDependenciesCompleted(statusById, validatedDependsOn)
+    ? 'READY'
+    : 'PENDING';
+
+  const task = await Task.create({
+    projectId: toObjectId(projectId, 'projectId'),
+    title: input.title,
+    description: input.description,
+    status: initialStatus,
+    priority: input.priority,
+    maxAttempts: input.maxAttempts,
+    dependsOn: validatedDependsOn.map((id) => toObjectId(id, 'dependency taskId')),
+    executionLogs: [
+      {
+        timestamp: new Date(),
+        level: 'INFO',
+        message: `Task created with initial status ${initialStatus}`,
+      },
+    ],
+  });
+
+  return toTaskView(task);
+}
+
+export async function updateTask(
+  taskId: string,
+  userId: string,
+  input: {
+    title?: string;
+    description?: string;
+    priority?: number;
+    maxAttempts?: number;
+    dependsOn?: string[];
+  }
+): Promise<TaskView> {
+  const task = await Task.findById(toObjectId(taskId, 'taskId'));
+  if (!task) {
+    throw new AppError(404, 'TASK_NOT_FOUND', 'Task not found');
+  }
+
+  await assertProjectAccess(task.projectId.toString(), userId, ['ADMIN', 'MEMBER']);
+
+  const setFields: Record<string, unknown> = {};
+  if (input.title !== undefined) {
+    setFields.title = input.title;
+  }
+  if (input.description !== undefined) {
+    setFields.description = input.description;
+  }
+  if (input.priority !== undefined) {
+    setFields.priority = input.priority;
+  }
+  if (input.maxAttempts !== undefined) {
+    setFields.maxAttempts = input.maxAttempts;
+  }
+
+  const filter: Record<string, unknown> = { _id: task._id };
+  const update: Record<string, unknown> = {};
+
+  if (input.dependsOn !== undefined) {
+    const currentDepIds = task.dependsOn.map((id) => id.toString()).sort();
+    const proposedDepIds = Array.from(new Set(input.dependsOn)).sort();
+    const depsChanged =
+      currentDepIds.length !== proposedDepIds.length ||
+      currentDepIds.some((id, idx) => id !== proposedDepIds[idx]);
+
+    if (depsChanged) {
+      if (task.status === 'RUNNING' || task.status === 'COMPLETED') {
+        throw new AppError(
+          409,
+          'INVALID_TASK_STATE',
+          `Cannot modify dependencies while task is ${task.status}`
+        );
+      }
+
+      const { refs, statusById } = await loadProjectDagRefs(task.projectId.toString());
+      const validatedDependsOn = validateDependencies(refs, task._id.toString(), input.dependsOn);
+      setFields.dependsOn = validatedDependsOn.map((id) => toObjectId(id, 'dependency taskId'));
+      // Guard against a concurrent worker claiming the task while dependencies are being edited.
+      filter.status = { $in: ['PENDING', 'READY', 'FAILED'] };
+
+      if (task.status === 'PENDING' || task.status === 'READY') {
+        const nextStatus: TaskStatus = areDependenciesCompleted(statusById, validatedDependsOn)
+          ? 'READY'
+          : 'PENDING';
+        if (nextStatus !== task.status) {
+          setFields.status = nextStatus;
+          update.$push = {
+            executionLogs: {
+              $each: [
+                {
+                  timestamp: new Date(),
+                  level: 'INFO',
+                  message: `Dependencies updated; status changed to ${nextStatus}`,
+                },
+              ],
+              $slice: -MAX_EXECUTION_LOGS,
+            },
+          };
+        }
+      }
+    }
+  }
+
+  update.$set = setFields;
+  const updated = await Task.findOneAndUpdate(filter, update, { returnDocument: 'after' });
+  if (!updated) {
+    throw new AppError(
+      409,
+      'INVALID_TASK_STATE',
+      'Task state changed concurrently and dependencies could not be modified'
+    );
+  }
+  return toTaskView(updated);
+}
+
+export async function deleteTask(taskId: string, userId: string): Promise<void> {
+  const task = await Task.findById(toObjectId(taskId, 'taskId'));
+  if (!task) {
+    throw new AppError(404, 'TASK_NOT_FOUND', 'Task not found');
+  }
+
+  await assertProjectAccess(task.projectId.toString(), userId, ['ADMIN']);
+
+  if (task.status === 'RUNNING') {
+    throw new AppError(409, 'TASK_RUNNING', 'Cannot delete a task while it is RUNNING');
+  }
+
+  const dependents = await Task.find(
+    { projectId: task.projectId, dependsOn: task._id },
+    { title: 1 }
+  ).lean();
+
+  if (dependents.length > 0) {
+    throw new AppError(
+      409,
+      'TASK_HAS_DEPENDENTS',
+      'Cannot delete task because other tasks depend on it',
+      {
+        dependentTaskIds: dependents.map((d) => d._id.toString()),
+        dependentTitles: dependents.map((d) => d.title),
+      }
+    );
+  }
+
+  const deleted = await Task.deleteOne({ _id: task._id, status: { $ne: 'RUNNING' } });
+  if (deleted.deletedCount === 0) {
+    throw new AppError(409, 'TASK_RUNNING', 'Cannot delete a task while it is RUNNING');
+  }
+}
+
+export async function getProjectDag(projectId: string, userId: string): Promise<DagView> {
+  await assertProjectAccess(projectId, userId);
+  const tasks = await Task.find({ projectId: toObjectId(projectId, 'projectId') }).sort({
+    priority: -1,
+    createdAt: 1,
+  });
+  return buildDagView(tasks);
+}
+
+/**
+ * Atomically claims the highest-priority READY task (or a stale RUNNING lease
+ * with remaining attempts) in a single MongoDB `findOneAndUpdate` operation.
+ * Returns null if no claimable task exists.
+ */
+export async function claimNextJob(
+  projectId: string,
+  userId: string,
+  input: { leaseDurationMs?: number; workerId?: string }
+): Promise<TaskView | null> {
+  await assertProjectAccess(projectId, userId, ['ADMIN', 'WORKER']);
+
+  const projectOid = toObjectId(projectId, 'projectId');
+  const userOid = toObjectId(userId, 'userId');
+  const now = new Date();
+  const leaseDurationMs = input.leaseDurationMs ?? env.DEFAULT_LEASE_DURATION_MS;
+  const leaseExpiresAt = new Date(now.getTime() + leaseDurationMs);
+  const workerId = input.workerId ?? null;
+  const workerLabel = workerId ?? `user:${userId}`;
+
+  const claimed = await Task.findOneAndUpdate(
+    {
+      projectId: projectOid,
+      $or: [
+        { status: 'READY' },
+        {
+          status: 'RUNNING',
+          leaseExpiresAt: { $lt: now },
+          $expr: { $lt: ['$attempts', '$maxAttempts'] },
+        },
+      ],
+    },
+    {
+      $set: {
+        status: 'RUNNING',
+        claimedBy: userOid,
+        workerId,
+        leaseExpiresAt,
+      },
+      $inc: { attempts: 1 },
+      $push: {
+        executionLogs: {
+          $each: [
+            {
+              timestamp: now,
+              level: 'INFO',
+              message: `Claimed by ${workerLabel} (lease expires at ${leaseExpiresAt.toISOString()})`,
+            },
+          ],
+          $slice: -MAX_EXECUTION_LOGS,
+        },
+      },
+    },
+    {
+      sort: { priority: -1, createdAt: 1 },
+      returnDocument: 'after',
+    }
+  );
+
+  return claimed ? toTaskView(claimed) : null;
+}
+
+function buildLeaseConflictError(task: TaskDocument, userId: string, now: Date): AppError {
+  if (task.status !== 'RUNNING') {
+    return new AppError(
+      409,
+      'TASK_NOT_RUNNING',
+      `Task is currently ${task.status} and cannot be finalized`
+    );
+  }
+  if (!task.leaseExpiresAt || task.leaseExpiresAt < now) {
+    return new AppError(409, 'LEASE_EXPIRED', 'Task lease has expired and can be reclaimed');
+  }
+  if (!task.claimedBy || task.claimedBy.toString() !== userId) {
+    return new AppError(409, 'LEASE_NOT_OWNED', 'Another user holds the active lease for this task');
+  }
+  return new AppError(
+    409,
+    'LEASE_NOT_OWNED',
+    'Worker ID does not match the active lease holder'
+  );
+}
+
+export async function completeTask(
+  taskId: string,
+  userId: string,
+  input: { message?: string; workerId?: string }
+): Promise<{ task: TaskView; unlockedTasks: TaskView[] }> {
+  const existing = await Task.findById(toObjectId(taskId, 'taskId'));
+  if (!existing) {
+    throw new AppError(404, 'TASK_NOT_FOUND', 'Task not found');
+  }
+
+  await assertProjectAccess(existing.projectId.toString(), userId, ['ADMIN', 'WORKER']);
+
+  const now = new Date();
+  const userOid = toObjectId(userId, 'userId');
+  const filter: Record<string, unknown> = {
+    _id: existing._id,
+    status: 'RUNNING',
+    claimedBy: userOid,
+    leaseExpiresAt: { $gte: now },
+  };
+  // Match the exact workerId recorded at claim time (including null).
+  filter.workerId = existing.workerId !== null ? (input.workerId ?? '__MISSING_WORKER_ID__') : null;
+
+  const completed = await Task.findOneAndUpdate(
+    filter,
+    {
+      $set: {
+        status: 'COMPLETED',
+        leaseExpiresAt: null,
+      },
+      $push: {
+        executionLogs: {
+          $each: [
+            {
+              timestamp: now,
+              level: 'INFO',
+              message: input.message ?? 'Task completed successfully',
+            },
+          ],
+          $slice: -MAX_EXECUTION_LOGS,
+        },
+      },
+    },
+    { returnDocument: 'after' }
+  );
+
+  if (!completed) {
+    const latest = (await Task.findById(existing._id)) ?? existing;
+    throw buildLeaseConflictError(latest, userId, now);
+  }
+
+  const unlockedDocs = await unlockDependentTasks(completed.projectId, completed._id);
+  return {
+    task: toTaskView(completed),
+    unlockedTasks: unlockedDocs.map(toTaskView),
+  };
+}
+
+export async function failTask(
+  taskId: string,
+  userId: string,
+  input: { message?: string; workerId?: string }
+): Promise<{ task: TaskView; requeued: boolean }> {
+  const existing = await Task.findById(toObjectId(taskId, 'taskId'));
+  if (!existing) {
+    throw new AppError(404, 'TASK_NOT_FOUND', 'Task not found');
+  }
+
+  await assertProjectAccess(existing.projectId.toString(), userId, ['ADMIN', 'WORKER']);
+
+  const now = new Date();
+  const userOid = toObjectId(userId, 'userId');
+  const shouldRetry = existing.attempts < existing.maxAttempts;
+  const nextStatus: TaskStatus = shouldRetry ? 'READY' : 'FAILED';
+
+  const filter: Record<string, unknown> = {
+    _id: existing._id,
+    status: 'RUNNING',
+    claimedBy: userOid,
+    leaseExpiresAt: { $gte: now },
+    // Guard retry decision against a concurrent reclaim incrementing attempts.
+    attempts: existing.attempts,
+  };
+  filter.workerId = existing.workerId !== null ? (input.workerId ?? '__MISSING_WORKER_ID__') : null;
+
+  const reason = input.message ?? 'Task execution failed';
+  const logMessage = shouldRetry
+    ? `${reason} — re-queued to READY (attempt ${existing.attempts}/${existing.maxAttempts})`
+    : `${reason} — max attempts reached (${existing.attempts}/${existing.maxAttempts}); marked FAILED`;
+
+  const updated = await Task.findOneAndUpdate(
+    filter,
+    {
+      $set: shouldRetry
+        ? {
+            status: nextStatus,
+            claimedBy: null,
+            workerId: null,
+            leaseExpiresAt: null,
+          }
+        : {
+            status: nextStatus,
+            leaseExpiresAt: null,
+          },
+      $push: {
+        executionLogs: {
+          $each: [
+            {
+              timestamp: now,
+              level: shouldRetry ? 'WARN' : 'ERROR',
+              message: logMessage,
+            },
+          ],
+          $slice: -MAX_EXECUTION_LOGS,
+        },
+      },
+    },
+    { returnDocument: 'after' }
+  );
+
+  if (!updated) {
+    const latest = (await Task.findById(existing._id)) ?? existing;
+    throw buildLeaseConflictError(latest, userId, now);
+  }
+
+  return {
+    task: toTaskView(updated),
+    requeued: shouldRetry,
+  };
+}
+
+export async function retryFailedTask(taskId: string, userId: string): Promise<TaskView> {
+  const existing = await Task.findById(toObjectId(taskId, 'taskId'));
+  if (!existing) {
+    throw new AppError(404, 'TASK_NOT_FOUND', 'Task not found');
+  }
+
+  await assertProjectAccess(existing.projectId.toString(), userId, ['ADMIN', 'MEMBER']);
+
+  const { statusById } = await loadProjectDagRefs(existing.projectId.toString());
+  const depIds = existing.dependsOn.map((d) => d.toString());
+  const nextStatus: TaskStatus = areDependenciesCompleted(statusById, depIds)
+    ? 'READY'
+    : 'PENDING';
+
+  const retried = await Task.findOneAndUpdate(
+    { _id: existing._id, status: 'FAILED' },
+    {
+      $set: {
+        status: nextStatus,
+        attempts: 0,
+        claimedBy: null,
+        workerId: null,
+        leaseExpiresAt: null,
+      },
+      $push: {
+        executionLogs: {
+          $each: [
+            {
+              timestamp: new Date(),
+              level: 'INFO',
+              message: `Manually reset from FAILED to ${nextStatus} with attempts reset to 0`,
+            },
+          ],
+          $slice: -MAX_EXECUTION_LOGS,
+        },
+      },
+    },
+    { returnDocument: 'after' }
+  );
+
+  if (!retried) {
+    throw new AppError(409, 'INVALID_TASK_STATE', 'Only FAILED tasks can be manually retried');
+  }
+
+  return toTaskView(retried);
+}
+
+/**
+ * Transitions expired RUNNING leases whose attempts are exhausted to FAILED.
+ * Stale leases with remaining attempts are reclaimed directly during `claimNextJob`.
+ */
+export async function recoverExpiredLeases(
+  projectId: string,
+  userId: string
+): Promise<{ failedCount: number }> {
+  await assertProjectAccess(projectId, userId, ['ADMIN', 'WORKER']);
+
+  const now = new Date();
+  const result = await Task.updateMany(
+    {
+      projectId: toObjectId(projectId, 'projectId'),
+      status: 'RUNNING',
+      leaseExpiresAt: { $lt: now },
+      $expr: { $gte: ['$attempts', '$maxAttempts'] },
+    },
+    {
+      $set: {
+        status: 'FAILED',
+        leaseExpiresAt: null,
+      },
+      $push: {
+        executionLogs: {
+          $each: [
+            {
+              timestamp: now,
+              level: 'ERROR',
+              message: 'Lease expired with no remaining attempts; marked FAILED by recovery sweep',
+            },
+          ],
+          $slice: -MAX_EXECUTION_LOGS,
+        },
+      },
+    }
+  );
+
+  return { failedCount: result.modifiedCount };
+}

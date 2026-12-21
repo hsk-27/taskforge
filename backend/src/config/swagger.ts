@@ -1,0 +1,530 @@
+export const openApiSpec = {
+  openapi: '3.0.3',
+  info: {
+    title: 'TaskForge API',
+    version: '1.0.0',
+    description:
+      'Task workflow engine with DAG dependency resolution, cycle detection, and atomic MongoDB job claiming.',
+  },
+  servers: [{ url: '/', description: 'Current host' }],
+  components: {
+    securitySchemes: {
+      bearerAuth: {
+        type: 'http',
+        scheme: 'bearer',
+        bearerFormat: 'JWT',
+      },
+    },
+    schemas: {
+      ErrorResponse: {
+        type: 'object',
+        properties: {
+          error: {
+            type: 'object',
+            required: ['code', 'message'],
+            properties: {
+              code: { type: 'string' },
+              message: { type: 'string' },
+              details: {},
+            },
+          },
+        },
+      },
+      User: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          name: { type: 'string' },
+          email: { type: 'string', format: 'email' },
+          role: { type: 'string', enum: ['ADMIN', 'MEMBER', 'WORKER'] },
+          createdAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      ExecutionLog: {
+        type: 'object',
+        properties: {
+          timestamp: { type: 'string', format: 'date-time' },
+          level: { type: 'string', enum: ['INFO', 'WARN', 'ERROR'] },
+          message: { type: 'string' },
+        },
+      },
+      Task: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          projectId: { type: 'string' },
+          title: { type: 'string' },
+          description: { type: 'string' },
+          status: {
+            type: 'string',
+            enum: ['PENDING', 'READY', 'RUNNING', 'COMPLETED', 'FAILED'],
+          },
+          priority: { type: 'integer', minimum: 1, maximum: 10 },
+          dependsOn: { type: 'array', items: { type: 'string' } },
+          claimedBy: { type: 'string', nullable: true },
+          workerId: { type: 'string', nullable: true },
+          leaseExpiresAt: { type: 'string', format: 'date-time', nullable: true },
+          attempts: { type: 'integer' },
+          maxAttempts: { type: 'integer' },
+          executionLogs: {
+            type: 'array',
+            items: { $ref: '#/components/schemas/ExecutionLog' },
+          },
+          createdAt: { type: 'string', format: 'date-time' },
+          updatedAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      DagResponse: {
+        type: 'object',
+        properties: {
+          nodes: { type: 'array', items: { type: 'object' } },
+          edges: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                from: { type: 'string' },
+                to: { type: 'string' },
+              },
+            },
+          },
+          topologicalOrder: { type: 'array', items: { type: 'string' } },
+          layers: {
+            type: 'array',
+            items: { type: 'array', items: { type: 'string' } },
+          },
+        },
+      },
+    },
+  },
+  security: [{ bearerAuth: [] }],
+  paths: {
+    '/health': {
+      get: {
+        tags: ['System'],
+        summary: 'Health check including MongoDB connection state',
+        security: [],
+        responses: {
+          '200': { description: 'Service and database healthy' },
+          '503': { description: 'Database disconnected' },
+        },
+      },
+    },
+    '/api/auth/register': {
+      post: {
+        tags: ['Auth'],
+        summary: 'Register a new user',
+        security: [],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['name', 'email', 'password'],
+                properties: {
+                  name: { type: 'string' },
+                  email: { type: 'string', format: 'email' },
+                  password: { type: 'string', minLength: 8 },
+                  role: { type: 'string', enum: ['MEMBER', 'WORKER'], default: 'MEMBER' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '201': { description: 'Registered with access and refresh tokens' },
+          '400': { description: 'Validation error' },
+          '409': { description: 'Email already exists' },
+        },
+      },
+    },
+    '/api/auth/login': {
+      post: {
+        tags: ['Auth'],
+        summary: 'Authenticate and obtain JWT pair',
+        security: [],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['email', 'password'],
+                properties: {
+                  email: { type: 'string', format: 'email' },
+                  password: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': { description: 'Authenticated' },
+          '401': { description: 'Invalid credentials' },
+        },
+      },
+    },
+    '/api/auth/refresh': {
+      post: {
+        tags: ['Auth'],
+        summary: 'Rotate refresh token and issue new JWT pair',
+        security: [],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['refreshToken'],
+                properties: { refreshToken: { type: 'string' } },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': { description: 'New tokens issued' },
+          '401': { description: 'Invalid, expired, or revoked refresh token' },
+        },
+      },
+    },
+    '/api/auth/logout': {
+      post: {
+        tags: ['Auth'],
+        summary: 'Revoke refresh token (or all active sessions if omitted)',
+        requestBody: {
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: { refreshToken: { type: 'string' } },
+              },
+            },
+          },
+        },
+        responses: {
+          '204': { description: 'Logged out' },
+          '401': { description: 'Unauthorized' },
+        },
+      },
+    },
+    '/api/auth/me': {
+      get: {
+        tags: ['Auth'],
+        summary: 'Get authenticated user profile',
+        responses: { '200': { description: 'User profile' } },
+      },
+    },
+    '/api/projects': {
+      get: {
+        tags: ['Projects'],
+        summary: 'List projects the current user belongs to',
+        responses: { '200': { description: 'Projects with task status counts' } },
+      },
+      post: {
+        tags: ['Projects'],
+        summary: 'Create a project (creator becomes owner and ADMIN)',
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['name'],
+                properties: {
+                  name: { type: 'string' },
+                  description: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+        responses: { '201': { description: 'Project created' } },
+      },
+    },
+    '/api/projects/{projectId}': {
+      get: {
+        tags: ['Projects'],
+        summary: 'Get project detail and members',
+        parameters: [{ name: 'projectId', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: {
+          '200': { description: 'Project detail' },
+          '403': { description: 'Not a project member' },
+          '404': { description: 'Project not found' },
+        },
+      },
+      patch: {
+        tags: ['Projects'],
+        summary: 'Update project (ADMIN only)',
+        parameters: [{ name: 'projectId', in: 'path', required: true, schema: { type: 'string' } }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  name: { type: 'string', minLength: 2, maxLength: 120 },
+                  description: { type: 'string', maxLength: 500 },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': { description: 'Project updated' },
+          '400': { description: 'Validation error' },
+          '403': { description: 'ADMIN role required' },
+          '404': { description: 'Project not found' },
+        },
+      },
+      delete: {
+        tags: ['Projects'],
+        summary: 'Delete project and its tasks (ADMIN only)',
+        parameters: [{ name: 'projectId', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: { '204': { description: 'Project deleted' } },
+      },
+    },
+    '/api/projects/{projectId}/members': {
+      post: {
+        tags: ['Projects'],
+        summary: 'Add or update project member role by email (ADMIN only)',
+        parameters: [{ name: 'projectId', in: 'path', required: true, schema: { type: 'string' } }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['email', 'role'],
+                properties: {
+                  email: { type: 'string', format: 'email' },
+                  role: { type: 'string', enum: ['ADMIN', 'MEMBER', 'WORKER'] },
+                },
+              },
+            },
+          },
+        },
+        responses: { '200': { description: 'Member added or updated' } },
+      },
+    },
+    '/api/projects/{projectId}/members/{userId}': {
+      delete: {
+        tags: ['Projects'],
+        summary: 'Remove member from project (ADMIN only)',
+        parameters: [
+          { name: 'projectId', in: 'path', required: true, schema: { type: 'string' } },
+          { name: 'userId', in: 'path', required: true, schema: { type: 'string' } },
+        ],
+        responses: { '200': { description: 'Member removed' } },
+      },
+    },
+    '/api/projects/{projectId}/tasks': {
+      get: {
+        tags: ['Tasks'],
+        summary: 'List tasks in a project',
+        parameters: [
+          { name: 'projectId', in: 'path', required: true, schema: { type: 'string' } },
+          {
+            name: 'status',
+            in: 'query',
+            schema: { type: 'string', enum: ['PENDING', 'READY', 'RUNNING', 'COMPLETED', 'FAILED'] },
+          },
+          { name: 'sort', in: 'query', schema: { type: 'string', enum: ['priority', 'createdAt'] } },
+        ],
+        responses: { '200': { description: 'Tasks list' } },
+      },
+      post: {
+        tags: ['Tasks'],
+        summary: 'Create task with optional DAG dependencies (ADMIN or MEMBER)',
+        parameters: [{ name: 'projectId', in: 'path', required: true, schema: { type: 'string' } }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['title'],
+                properties: {
+                  title: { type: 'string' },
+                  description: { type: 'string' },
+                  priority: { type: 'integer', minimum: 1, maximum: 10, default: 5 },
+                  maxAttempts: { type: 'integer', minimum: 1, maximum: 10, default: 3 },
+                  dependsOn: { type: 'array', items: { type: 'string' } },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '201': { description: 'Task created' },
+          '400': { description: 'Invalid dependency or cyclic graph' },
+        },
+      },
+    },
+    '/api/projects/{projectId}/dag': {
+      get: {
+        tags: ['DAG'],
+        summary: 'Get DAG nodes, edges, topological order, and execution layers',
+        parameters: [{ name: 'projectId', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: {
+          '200': {
+            description: 'DAG graph structure',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/DagResponse' },
+              },
+            },
+          },
+          '403': { description: 'Not a project member' },
+          '404': { description: 'Project not found' },
+        },
+      },
+    },
+    '/api/projects/{projectId}/jobs/claim': {
+      post: {
+        tags: ['Jobs'],
+        summary: 'Atomically claim the next READY or expired RUNNING task (ADMIN or WORKER)',
+        parameters: [{ name: 'projectId', in: 'path', required: true, schema: { type: 'string' } }],
+        requestBody: {
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  leaseDurationMs: { type: 'integer', minimum: 1000, maximum: 3600000 },
+                  workerId: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': { description: 'Task claimed atomically' },
+          '204': { description: 'No claimable tasks available' },
+        },
+      },
+    },
+    '/api/projects/{projectId}/jobs/recover': {
+      post: {
+        tags: ['Jobs'],
+        summary: 'Sweep expired RUNNING leases with exhausted attempts to FAILED',
+        parameters: [{ name: 'projectId', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: { '200': { description: 'Recovery sweep summary' } },
+      },
+    },
+    '/api/tasks/{taskId}': {
+      get: {
+        tags: ['Tasks'],
+        summary: 'Get task details and execution logs',
+        parameters: [{ name: 'taskId', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: { '200': { description: 'Task detail' } },
+      },
+      patch: {
+        tags: ['Tasks'],
+        summary: 'Update task fields or dependencies with cycle detection',
+        parameters: [{ name: 'taskId', in: 'path', required: true, schema: { type: 'string' } }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  title: { type: 'string' },
+                  description: { type: 'string' },
+                  priority: { type: 'integer', minimum: 1, maximum: 10 },
+                  maxAttempts: { type: 'integer', minimum: 1, maximum: 10 },
+                  dependsOn: { type: 'array', items: { type: 'string' } },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': { description: 'Task updated' },
+          '400': { description: 'Invalid dependency or cyclic dependency rejected' },
+          '403': { description: 'Insufficient project role' },
+          '404': { description: 'Task not found' },
+          '409': { description: 'Dependencies cannot be edited while task is RUNNING or COMPLETED' },
+        },
+      },
+      delete: {
+        tags: ['Tasks'],
+        summary: 'Delete task (ADMIN only; rejected if RUNNING or has dependents)',
+        parameters: [{ name: 'taskId', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: {
+          '204': { description: 'Task deleted' },
+          '403': { description: 'ADMIN role required' },
+          '404': { description: 'Task not found' },
+          '409': { description: 'Task is RUNNING or has downstream dependents' },
+        },
+      },
+    },
+    '/api/tasks/{taskId}/complete': {
+      post: {
+        tags: ['Jobs'],
+        summary: 'Complete a leased RUNNING task and unlock downstream dependents',
+        parameters: [{ name: 'taskId', in: 'path', required: true, schema: { type: 'string' } }],
+        requestBody: {
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  message: { type: 'string' },
+                  workerId: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': { description: 'Task completed and downstream tasks unlocked' },
+          '403': { description: 'ADMIN or WORKER role required' },
+          '404': { description: 'Task not found' },
+          '409': { description: 'Lease expired, not owned, or task not RUNNING' },
+        },
+      },
+    },
+    '/api/tasks/{taskId}/fail': {
+      post: {
+        tags: ['Jobs'],
+        summary: 'Fail a leased RUNNING task (re-queues to READY if attempts remain)',
+        parameters: [{ name: 'taskId', in: 'path', required: true, schema: { type: 'string' } }],
+        requestBody: {
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  message: { type: 'string' },
+                  workerId: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': { description: 'Task marked FAILED or re-queued to READY' },
+          '403': { description: 'ADMIN or WORKER role required' },
+          '404': { description: 'Task not found' },
+          '409': { description: 'Lease expired, not owned, or task not RUNNING' },
+        },
+      },
+    },
+    '/api/tasks/{taskId}/retry': {
+      post: {
+        tags: ['Tasks'],
+        summary: 'Manually reset a FAILED task back to READY (or PENDING if prerequisites incomplete)',
+        parameters: [{ name: 'taskId', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: {
+          '200': { description: 'Task reset to READY or PENDING' },
+          '403': { description: 'ADMIN or MEMBER role required' },
+          '404': { description: 'Task not found' },
+          '409': { description: 'Only FAILED tasks can be manually retried' },
+        },
+      },
+    },
+  },
+} as const;
