@@ -24,10 +24,10 @@ export function Layout({ children }: { children: ReactNode }) {
               </span>
               <span>TaskForge</span>
             </Link>
-            <nav className="hidden items-center gap-4 text-sm sm:flex">
+            <nav className="flex items-center gap-3 text-sm sm:gap-4">
               <Link
                 to="/projects"
-                className="font-medium text-slate-600 transition hover:text-slate-900"
+                className="hidden font-medium text-slate-600 transition hover:text-slate-900 sm:inline"
               >
                 Projects
               </Link>
@@ -38,7 +38,7 @@ export function Layout({ children }: { children: ReactNode }) {
                 className="inline-flex items-center gap-1 font-medium text-slate-500 transition hover:text-slate-900"
               >
                 <BookOpen className="h-3.5 w-3.5" />
-                API Docs
+                <span className="hidden sm:inline">API Docs</span>
               </a>
             </nav>
           </div>
