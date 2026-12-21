@@ -29,6 +29,28 @@ function parseTokenPayload(decoded: unknown, expectedType: 'access' | 'refresh')
   return { sub, email, role, type };
 }
 
+function verifyToken(
+  token: string,
+  secret: string,
+  expectedType: 'access' | 'refresh',
+  expiredCode: string,
+  invalidCode: string,
+  label: string
+): TokenPayload {
+  try {
+    const decoded = jwt.verify(token, secret);
+    return parseTokenPayload(decoded, expectedType);
+  } catch (err) {
+    if (err instanceof AppError) {
+      throw err;
+    }
+    if (err instanceof jwt.TokenExpiredError) {
+      throw new AppError(401, expiredCode, `${label} has expired`);
+    }
+    throw new AppError(401, invalidCode, `Invalid ${label.toLowerCase()}`);
+  }
+}
+
 export function signAccessToken(user: { id: string; email: string; role: Role }): string {
   const payload: TokenPayload = {
     sub: user.id,
@@ -55,33 +77,25 @@ export function signRefreshToken(user: { id: string; email: string; role: Role }
 }
 
 export function verifyAccessToken(token: string): TokenPayload {
-  try {
-    const decoded = jwt.verify(token, env.JWT_ACCESS_SECRET);
-    return parseTokenPayload(decoded, 'access');
-  } catch (err) {
-    if (err instanceof AppError) {
-      throw err;
-    }
-    if (err instanceof jwt.TokenExpiredError) {
-      throw new AppError(401, 'TOKEN_EXPIRED', 'Access token has expired');
-    }
-    throw new AppError(401, 'INVALID_TOKEN', 'Invalid access token');
-  }
+  return verifyToken(
+    token,
+    env.JWT_ACCESS_SECRET,
+    'access',
+    'TOKEN_EXPIRED',
+    'INVALID_TOKEN',
+    'Access token'
+  );
 }
 
 export function verifyRefreshToken(token: string): TokenPayload {
-  try {
-    const decoded = jwt.verify(token, env.JWT_REFRESH_SECRET);
-    return parseTokenPayload(decoded, 'refresh');
-  } catch (err) {
-    if (err instanceof AppError) {
-      throw err;
-    }
-    if (err instanceof jwt.TokenExpiredError) {
-      throw new AppError(401, 'REFRESH_TOKEN_EXPIRED', 'Refresh token has expired');
-    }
-    throw new AppError(401, 'INVALID_REFRESH_TOKEN', 'Invalid refresh token');
-  }
+  return verifyToken(
+    token,
+    env.JWT_REFRESH_SECRET,
+    'refresh',
+    'REFRESH_TOKEN_EXPIRED',
+    'INVALID_REFRESH_TOKEN',
+    'Refresh token'
+  );
 }
 
 export function hashToken(token: string): string {
