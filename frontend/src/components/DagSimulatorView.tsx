@@ -467,10 +467,12 @@ export function DagSimulatorView({
                 </label>
                 <input
                   type="number"
-                  min={2}
-                  max={600}
+                  min={1}
+                  max={3600}
                   value={leaseSeconds}
-                  onChange={(e) => setLeaseSeconds(Math.min(600, Math.max(2, Number(e.target.value) || 2)))}
+                  onChange={(e) =>
+                    setLeaseSeconds(Math.min(3600, Math.max(1, Number(e.target.value) || 1)))
+                  }
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono text-xs focus:border-indigo-500 focus:outline-none"
                 />
               </div>
