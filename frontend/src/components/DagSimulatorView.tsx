@@ -347,8 +347,17 @@ export function DagSimulatorView({
                       return (
                         <div
                           key={id}
+                          role="button"
+                          tabIndex={0}
+                          aria-pressed={isSelected}
                           onClick={() => setSelectedNodeId(isSelected ? null : id)}
-                          className={`cursor-pointer rounded-xl border bg-white p-3.5 transition ${ringClass}`}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setSelectedNodeId(isSelected ? null : id);
+                            }
+                          }}
+                          className={`cursor-pointer rounded-xl border bg-white p-3.5 transition focus:ring-2 focus:ring-indigo-500/40 focus:outline-none ${ringClass}`}
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-mono text-[10px] font-semibold text-slate-400">
