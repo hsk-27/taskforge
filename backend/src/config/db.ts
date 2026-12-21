@@ -8,7 +8,8 @@ const READY_STATE_LABELS: Record<number, string> = {
 };
 
 export async function connectDatabase(uri: string): Promise<void> {
-  await mongoose.connect(uri);
+  mongoose.set('strictQuery', true);
+  await mongoose.connect(uri, { serverSelectionTimeoutMS: 5_000 });
 }
 
 export async function disconnectDatabase(): Promise<void> {
