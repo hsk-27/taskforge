@@ -193,6 +193,8 @@ export function DagSimulatorView({
     } catch (err) {
       if (err instanceof ApiError) {
         pushEvent(err.status, `${err.code}: ${err.message}`, 'error');
+      } else {
+        pushEvent(500, 'Network or unexpected error completing task', 'error');
       }
     } finally {
       setBusy(false);
@@ -225,6 +227,8 @@ export function DagSimulatorView({
     } catch (err) {
       if (err instanceof ApiError) {
         pushEvent(err.status, `${err.code}: ${err.message}`, 'error');
+      } else {
+        pushEvent(500, 'Network or unexpected error failing task', 'error');
       }
     } finally {
       setBusy(false);
@@ -242,6 +246,8 @@ export function DagSimulatorView({
     } catch (err) {
       if (err instanceof ApiError) {
         pushEvent(err.status, `Lease check blocked impostor → ${err.code}: ${err.message}`, 'ok');
+      } else {
+        pushEvent(500, 'Network or unexpected error testing impostor claim', 'error');
       }
     } finally {
       setBusy(false);
@@ -264,6 +270,8 @@ export function DagSimulatorView({
     } catch (err) {
       if (err instanceof ApiError) {
         pushEvent(err.status, `${err.code}: ${err.message}`, 'error');
+      } else {
+        pushEvent(500, 'Network or unexpected error recovering leases', 'error');
       }
     } finally {
       setBusy(false);
