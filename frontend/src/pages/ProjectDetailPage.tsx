@@ -16,7 +16,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { DagSimulatorView } from '../components/DagSimulatorView';
 import { Layout } from '../components/Layout';
@@ -67,15 +67,20 @@ export function ProjectDetailPage() {
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
 
+  const loadedProjectIdRef = useRef<string | null>(null);
+  const requestSeqRef = useRef(0);
+
   const loadAll = useCallback(
     async (silent = false) => {
       if (!projectId) {
         return;
       }
-      if (silent) {
-        setRefreshing(true);
-      } else {
+      const seq = ++requestSeqRef.current;
+      const isInitialForProject = loadedProjectIdRef.current !== projectId;
+      if (!silent && isInitialForProject) {
         setLoading(true);
+      } else {
+        setRefreshing(true);
       }
       setError(null);
       try {
@@ -84,18 +89,37 @@ export function ProjectDetailPage() {
           apiRequest<{ tasks: TaskItem[] }>(`/api/projects/${projectId}/tasks?sort=${sortBy}`),
           apiRequest<DagResponse>(`/api/projects/${projectId}/dag`),
         ]);
+        if (seq !== requestSeqRef.current) {
+          return;
+        }
+        loadedProjectIdRef.current = projectId;
         setProject(projRes.project);
         setTasks(tasksRes.tasks);
         setDag(dagRes);
       } catch (err) {
+        if (seq !== requestSeqRef.current) {
+          return;
+        }
         setError(err instanceof ApiError ? err.message : 'Failed to load project workspace.');
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (seq === requestSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [projectId, sortBy]
   );
+
+  // Reset per-project view state when navigating directly between projects.
+  useEffect(() => {
+    setStatusFilter('ALL');
+    setSearchQuery('');
+    setLogsTaskId(null);
+    setEditingTask(null);
+    setModalOpen(false);
+    setSettingsOpen(false);
+  }, [projectId]);
 
   useEffect(() => {
     void loadAll(false);
@@ -563,6 +587,7 @@ export function ProjectDetailPage() {
 
           {activeTab === 'dag' && (
             <DagSimulatorView
+              key={project.id}
               projectId={project.id}
               dag={dag}
               currentUserRole={project.currentUserRole}
