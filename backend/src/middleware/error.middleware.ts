@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from 'express';
 import mongoose from 'mongoose';
 import { ZodError } from 'zod';
 import { AppError } from '../utils/errors.js';
+import { logger } from '../utils/logger.js';
 
 interface ErrorBody {
   error: {
@@ -28,7 +29,7 @@ export function notFoundHandler(req: Request, res: Response): void {
 
 export function errorHandler(
   err: unknown,
-  _req: Request,
+  req: Request,
   res: Response,
   _next: NextFunction
 ): void {
@@ -109,7 +110,12 @@ export function errorHandler(
     return;
   }
 
-  console.error('[Unhandled Error]', err);
+  logger.error('unhandled_error', {
+    requestId: req.requestId,
+    method: req.method,
+    path: req.path,
+    error: err,
+  });
   res.status(500).json({
     error: {
       code: 'INTERNAL_SERVER_ERROR',

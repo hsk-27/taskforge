@@ -30,6 +30,7 @@ export interface ITask {
   leaseExpiresAt: Date | null;
   attempts: number;
   maxAttempts: number;
+  needsUnlock: boolean;
   executionLogs: IExecutionLog[];
   createdAt: Date;
   updatedAt: Date;
@@ -124,6 +125,12 @@ const taskSchema = new Schema<TaskDocument>(
       max: 10,
       required: true,
     },
+    // Durable marker set atomically when a task completes so crashes before unlocking are recoverable.
+    needsUnlock: {
+      type: Boolean,
+      default: false,
+      required: true,
+    },
     executionLogs: {
       type: [executionLogSchema],
       default: [],
@@ -143,5 +150,7 @@ taskSchema.index({ status: 1, leaseExpiresAt: 1 });
 taskSchema.index({ projectId: 1, status: 1, leaseExpiresAt: 1 });
 // Reverse dependency lookup index: find downstream tasks waiting on a completed task.
 taskSchema.index({ projectId: 1, dependsOn: 1 });
+// Fast lookup for completed tasks whose downstream unlock reconciliation is pending.
+taskSchema.index({ projectId: 1, status: 1, needsUnlock: 1 });
 
 export const Task = model<TaskDocument>('Task', taskSchema);

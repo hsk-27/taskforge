@@ -7,7 +7,7 @@ on:
 
 jobs:
   backend:
-    name: Backend Typecheck & Tests
+    name: Backend Typecheck, Build & Tests
     runs-on: ubuntu-latest
 
     services:
@@ -46,8 +46,22 @@ jobs:
       - run: npm run build
       - run: npm test
 
+      - name: Verify production rejects unsafe JWT secrets
+        run: |
+          if NODE_ENV=production JWT_ACCESS_SECRET="change-me-access-secret-minimum-32-chars" JWT_REFRESH_SECRET="change-me-refresh-secret-minimum-32-chars" node -e "import('./dist/config/env.js')"; then
+            echo "ERROR: production accepted placeholder secrets"
+            exit 1
+          fi
+
+      - name: Verify production blocks demo seed script
+        run: |
+          if NODE_ENV=production JWT_ACCESS_SECRET="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")" JWT_REFRESH_SECRET="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")" node dist/seed.js; then
+            echo "ERROR: demo seed ran in production"
+            exit 1
+          fi
+
   frontend:
-    name: Frontend Typecheck & Build
+    name: Frontend Typecheck, Tests & Build
     runs-on: ubuntu-latest
 
     defaults:
@@ -65,4 +79,19 @@ jobs:
 
       - run: npm ci
       - run: npm run typecheck
+      - run: npm test
       - run: npm run build
+
+  docker:
+    name: Docker Image Builds
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build backend image
+        run: docker build -t taskforge-backend:ci ./backend
+
+      - name: Build frontend image
+        run: docker build -t taskforge-frontend:ci ./frontend

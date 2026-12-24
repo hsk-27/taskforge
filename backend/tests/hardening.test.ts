@@ -1,0 +1,639 @@
+import express from 'express';
+import jwt from 'jsonwebtoken';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import mongoose from 'mongoose';
+import request from 'supertest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { Express } from 'express';
+import { createApp } from '../src/app.js';
+import { connectDatabase, disconnectDatabase } from '../src/config/db.js';
+import { validateEnv } from '../src/config/env.js';
+import { errorHandler } from '../src/middleware/error.middleware.js';
+import { createRateLimiter, resetAllRateLimiters } from '../src/middleware/rateLimit.middleware.js';
+import { Project } from '../src/models/project.model.js';
+import { Task } from '../src/models/task.model.js';
+import { User } from '../src/models/user.model.js';
+import {
+  buildDagView,
+  MAX_DEPS_PER_TASK,
+  MAX_GRAPH_DEPTH,
+  MAX_TASKS_PER_PROJECT,
+  validateDependencies,
+} from '../src/services/dag.service.js';
+import { REFRESH_COOKIE_NAME } from '../src/utils/cookies.js';
+import { assertSafeSeedEnvironment } from '../src/utils/seedGuard.js';
+
+function getCookiePair(setCookieHeader: string | string[] | undefined): string {
+  const list = Array.isArray(setCookieHeader)
+    ? setCookieHeader
+    : setCookieHeader
+      ? [setCookieHeader]
+      : [];
+  const match = list.find((c) => c.startsWith(`${REFRESH_COOKIE_NAME}=`));
+  if (!match) {
+    throw new Error('Refresh cookie missing');
+  }
+  return match.split(';')[0] ?? match;
+}
+
+describe('TaskForge Hardening & Regression Suite', () => {
+  let app: Express;
+  let memoryServer: MongoMemoryServer | null = null;
+
+  beforeAll(async () => {
+    let mongoUri = process.env.TEST_MONGODB_URI;
+    if (!mongoUri) {
+      memoryServer = await MongoMemoryServer.create();
+      mongoUri = memoryServer.getUri();
+      process.env.MONGODB_URI = mongoUri;
+    }
+    await connectDatabase(mongoUri);
+    await Promise.all([User.syncIndexes(), Project.syncIndexes(), Task.syncIndexes()]);
+    app = createApp();
+  });
+
+  afterAll(async () => {
+    await disconnectDatabase();
+    if (memoryServer) {
+      await memoryServer.stop();
+    }
+  });
+
+  beforeEach(async () => {
+    resetAllRateLimiters();
+    await Promise.all([User.deleteMany({}), Project.deleteMany({}), Task.deleteMany({})]);
+  });
+
+  async function setupProject(): Promise<{
+    projectId: string;
+    adminToken: string;
+    adminCookie: string;
+    workerToken: string;
+    workerId: string;
+  }> {
+    const adminRes = await request(app)
+      .post('/api/auth/register')
+      .send({ name: 'Admin Owner', email: 'admin@test.local', password: 'Password123!', role: 'MEMBER' })
+      .expect(201);
+    const workerRes = await request(app)
+      .post('/api/auth/register')
+      .send({ name: 'Worker Bot', email: 'worker@test.local', password: 'Password123!', role: 'WORKER' })
+      .expect(201);
+
+    const projRes = await request(app)
+      .post('/api/projects')
+      .set('Authorization', `Bearer ${adminRes.body.accessToken as string}`)
+      .send({ name: 'Hardening Project' })
+      .expect(201);
+    const projectId = projRes.body.project.id as string;
+
+    await request(app)
+      .post(`/api/projects/${projectId}/members`)
+      .set('Authorization', `Bearer ${adminRes.body.accessToken as string}`)
+      .send({ email: 'worker@test.local', role: 'WORKER' })
+      .expect(200);
+
+    return {
+      projectId,
+      adminToken: adminRes.body.accessToken as string,
+      adminCookie: getCookiePair(adminRes.headers['set-cookie']),
+      workerToken: workerRes.body.accessToken as string,
+      workerId: workerRes.body.user.id as string,
+    };
+  }
+
+  describe('P0 — Production env validation & demo seed guard', () => {
+    it('rejects missing, known-default, placeholder, and identical JWT secrets in production', () => {
+      const base = {
+        NODE_ENV: 'production',
+        MONGODB_URI: 'mongodb://mongo:27017/taskforge',
+      };
+
+      expect(() => validateEnv(base)).toThrow(/JWT_ACCESS_SECRET/);
+
+      const knownDev = 'taskforge-dev-access-secret-please-override-32ch';
+      expect(() =>
+        validateEnv({
+          ...base,
+          JWT_ACCESS_SECRET: knownDev,
+          JWT_REFRESH_SECRET: '9fK2mP7xQ4vL8nR1wT6yB3cD5eG0hJ2kM4pS7uX9zA1bC3dE',
+        })
+      ).toThrow(/placeholder|development/);
+
+      // Error messages must never leak the actual secret value.
+      try {
+        validateEnv({
+          ...base,
+          JWT_ACCESS_SECRET: 'super-secret-change-me-value-1234567890',
+          JWT_REFRESH_SECRET: '9fK2mP7xQ4vL8nR1wT6yB3cD5eG0hJ2kM4pS7uX9zA1bC3dE',
+        });
+        expect.unreachable('Expected validateEnv to throw');
+      } catch (err) {
+        expect((err as Error).message).not.toContain('super-secret-change-me-value');
+      }
+
+      const identical = 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4';
+      expect(() =>
+        validateEnv({ ...base, JWT_ACCESS_SECRET: identical, JWT_REFRESH_SECRET: identical })
+      ).toThrow(/distinct/);
+
+      const valid = validateEnv({
+        ...base,
+        JWT_ACCESS_SECRET: 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4',
+        JWT_REFRESH_SECRET: 'Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2H1g0F9e8D7c6',
+      });
+      expect(valid.COOKIE_SECURE).toBe(true);
+    });
+
+    it('allows convenient development defaults while blocking demo seed in production', () => {
+      const devEnv = validateEnv({
+        NODE_ENV: 'development',
+        MONGODB_URI: 'mongodb://localhost:27017/taskforge',
+        JWT_ACCESS_SECRET: 'change-me-access-secret-minimum-32-chars',
+        JWT_REFRESH_SECRET: 'change-me-refresh-secret-minimum-32-chars',
+      });
+      expect(devEnv.COOKIE_SECURE).toBe(false);
+
+      expect(() => assertSafeSeedEnvironment('production')).toThrow(/production/);
+      expect(() => assertSafeSeedEnvironment('development')).not.toThrow();
+      expect(() => assertSafeSeedEnvironment('test')).not.toThrow();
+    });
+  });
+
+  describe('P0 — DAG mutation concurrency', () => {
+    it('never creates a 2-node cycle under concurrent opposing dependency updates', async () => {
+      const { projectId, adminToken } = await setupProject();
+
+      const aRes = await request(app)
+        .post(`/api/projects/${projectId}/tasks`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ title: 'Node A' })
+        .expect(201);
+      const bRes = await request(app)
+        .post(`/api/projects/${projectId}/tasks`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ title: 'Node B' })
+        .expect(201);
+
+      const aId = aRes.body.task.id as string;
+      const bId = bRes.body.task.id as string;
+
+      // Run 12 concurrent opposing mutation rounds to reliably hit the race window.
+      for (let round = 0; round < 12; round++) {
+        await Task.updateMany({ projectId }, { $set: { dependsOn: [], status: 'READY' } });
+
+        const [r1, r2] = await Promise.all([
+          request(app)
+            .patch(`/api/tasks/${aId}`)
+            .set('Authorization', `Bearer ${adminToken}`)
+            .send({ dependsOn: [bId] }),
+          request(app)
+            .patch(`/api/tasks/${bId}`)
+            .set('Authorization', `Bearer ${adminToken}`)
+            .send({ dependsOn: [aId] }),
+        ]);
+
+        const statuses = [r1.status, r2.status].sort();
+        expect(statuses).toEqual([200, 400]);
+
+        const failed = r1.status === 400 ? r1 : r2;
+        expect(failed.body.error.code).toBe('CYCLIC_DEPENDENCY');
+
+        // Verify persisted graph never contains both opposing edges and sorts cleanly.
+        const [aDoc, bDoc, allTasks] = await Promise.all([
+          Task.findById(aId).lean(),
+          Task.findById(bId).lean(),
+          Task.find({ projectId }),
+        ]);
+        const aDeps = aDoc?.dependsOn.map((d) => d.toString()) ?? [];
+        const bDeps = bDoc?.dependsOn.map((d) => d.toString()) ?? [];
+        expect(aDeps.includes(bId) && bDeps.includes(aId)).toBe(false);
+        expect(() => buildDagView(allTasks)).not.toThrow();
+      }
+    });
+
+    it('isolates graph mutations across projects and deduplicates duplicate dependency edges', async () => {
+      const { projectId: p1, adminToken } = await setupProject();
+      const p2Res = await request(app)
+        .post('/api/projects')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ name: 'Second Project' })
+        .expect(201);
+      const p2 = p2Res.body.project.id as string;
+
+      const [t1, t2] = await Promise.all([
+        request(app)
+          .post(`/api/projects/${p1}/tasks`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ title: 'P1 Root' })
+          .expect(201),
+        request(app)
+          .post(`/api/projects/${p2}/tasks`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ title: 'P2 Root' })
+          .expect(201),
+      ]);
+
+      const t1Id = t1.body.task.id as string;
+      const dupChild = await request(app)
+        .post(`/api/projects/${p1}/tasks`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ title: 'Dup Child', dependsOn: [t1Id, t1Id] })
+        .expect(201);
+      expect(dupChild.body.task.dependsOn).toEqual([t1Id]);
+      expect(t2.body.task.projectId).toBe(p2);
+    });
+  });
+
+  describe('P0 — Concurrent prerequisite unlocking & crash recovery', () => {
+    it('always unlocks C when A and B complete concurrently and stays idempotent', async () => {
+      const { projectId, adminToken, workerToken } = await setupProject();
+
+      const aId = (
+        await request(app)
+          .post(`/api/projects/${projectId}/tasks`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ title: 'Prereq A' })
+          .expect(201)
+      ).body.task.id as string;
+      const bId = (
+        await request(app)
+          .post(`/api/projects/${projectId}/tasks`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ title: 'Prereq B' })
+          .expect(201)
+      ).body.task.id as string;
+      const cId = (
+        await request(app)
+          .post(`/api/projects/${projectId}/tasks`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ title: 'Join C', dependsOn: [aId, bId] })
+          .expect(201)
+      ).body.task.id as string;
+
+      for (let round = 0; round < 10; round++) {
+        await Promise.all([
+          Task.updateOne({ _id: aId }, { $set: { status: 'READY', attempts: 0, claimedBy: null, workerId: null, leaseExpiresAt: null, needsUnlock: false } }),
+          Task.updateOne({ _id: bId }, { $set: { status: 'READY', attempts: 0, claimedBy: null, workerId: null, leaseExpiresAt: null, needsUnlock: false } }),
+          Task.updateOne({ _id: cId }, { $set: { status: 'PENDING', attempts: 0, claimedBy: null, workerId: null, leaseExpiresAt: null, needsUnlock: false } }),
+        ]);
+
+        const claimA = await request(app)
+          .post(`/api/projects/${projectId}/jobs/claim`)
+          .set('Authorization', `Bearer ${workerToken}`)
+          .send({ workerId: 'w-a' })
+          .expect(200);
+        const claimB = await request(app)
+          .post(`/api/projects/${projectId}/jobs/claim`)
+          .set('Authorization', `Bearer ${workerToken}`)
+          .send({ workerId: 'w-b' })
+          .expect(200);
+
+        const [done1, done2] = await Promise.all([
+          request(app)
+            .post(`/api/tasks/${claimA.body.task.id as string}/complete`)
+            .set('Authorization', `Bearer ${workerToken}`)
+            .send({ workerId: 'w-a' })
+            .expect(200),
+          request(app)
+            .post(`/api/tasks/${claimB.body.task.id as string}/complete`)
+            .set('Authorization', `Bearer ${workerToken}`)
+            .send({ workerId: 'w-b' })
+            .expect(200),
+        ]);
+
+        const totalUnlocked =
+          (done1.body.unlockedTasks as unknown[]).length +
+          (done2.body.unlockedTasks as unknown[]).length;
+        expect(totalUnlocked).toBe(1);
+
+        const cDoc = await Task.findById(cId).lean();
+        expect(cDoc?.status).toBe('READY');
+
+        // Repeated reconcile calls are safe and idempotent.
+        const rec = await request(app)
+          .post(`/api/projects/${projectId}/dag/reconcile`)
+          .set('Authorization', `Bearer ${workerToken}`)
+          .expect(200);
+        expect(rec.body.unlockedTasks).toHaveLength(0);
+      }
+    });
+
+    it('recovers durable needsUnlock markers after a simulated post-completion crash', async () => {
+      const { projectId, adminToken, workerToken } = await setupProject();
+
+      const aId = (
+        await request(app)
+          .post(`/api/projects/${projectId}/tasks`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ title: 'A' })
+          .expect(201)
+      ).body.task.id as string;
+      const bId = (
+        await request(app)
+          .post(`/api/projects/${projectId}/tasks`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ title: 'B' })
+          .expect(201)
+      ).body.task.id as string;
+      const cId = (
+        await request(app)
+          .post(`/api/projects/${projectId}/tasks`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ title: 'C', dependsOn: [aId, bId] })
+          .expect(201)
+      ).body.task.id as string;
+
+      // Simulate both completions persisting with needsUnlock: true before crash.
+      await Task.updateMany(
+        { _id: { $in: [aId, bId] } },
+        { $set: { status: 'COMPLETED', needsUnlock: true } }
+      );
+      expect((await Task.findById(cId).lean())?.status).toBe('PENDING');
+
+      // claimNextJob must automatically detect needsUnlock, reconcile, and claim C.
+      const claimed = await request(app)
+        .post(`/api/projects/${projectId}/jobs/claim`)
+        .set('Authorization', `Bearer ${workerToken}`)
+        .send({ workerId: 'recovery-worker' })
+        .expect(200);
+
+      expect(claimed.body.task.id).toBe(cId);
+      const dirtyCount = await Task.countDocuments({ projectId, needsUnlock: true });
+      expect(dirtyCount).toBe(0);
+    });
+  });
+
+  describe('P1 — Project & task deletion consistency', () => {
+    it('blocks requests during partial deletion and completes cleanup on retry', async () => {
+      const { projectId, adminToken } = await setupProject();
+
+      await request(app)
+        .post(`/api/projects/${projectId}/tasks`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ title: 'Leftover Task' })
+        .expect(201);
+
+      // Simulate crash right after marking project deleting: true.
+      await Project.updateOne({ _id: projectId }, { $set: { deleting: true } });
+
+      const createDuringDelete = await request(app)
+        .post(`/api/projects/${projectId}/tasks`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ title: 'Blocked Task' })
+        .expect(409);
+      expect(createDuringDelete.body.error.code).toBe('PROJECT_DELETING');
+
+      // Retrying DELETE completes cleanup.
+      await request(app)
+        .delete(`/api/projects/${projectId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(204);
+
+      expect(await Project.findById(projectId)).toBeNull();
+      expect(await Task.countDocuments({ projectId })).toBe(0);
+
+      // Subsequent DELETE returns 404.
+      await request(app)
+        .delete(`/api/projects/${projectId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(404);
+    });
+
+    it('never leaves orphaned tasks when createTask races with deleteProject', async () => {
+      const { projectId, adminToken } = await setupProject();
+
+      const results = await Promise.all([
+        request(app)
+          .delete(`/api/projects/${projectId}`)
+          .set('Authorization', `Bearer ${adminToken}`),
+        request(app)
+          .post(`/api/projects/${projectId}/tasks`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ title: 'Racing Task 1' }),
+        request(app)
+          .post(`/api/projects/${projectId}/tasks`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ title: 'Racing Task 2' }),
+      ]);
+
+      expect(results[0].status).toBe(204);
+      expect(await Project.findById(projectId)).toBeNull();
+      expect(await Task.countDocuments({ projectId })).toBe(0);
+    });
+
+    it('never leaves dangling dependsOn references when updateTask races with deleteTask', async () => {
+      const { projectId, adminToken } = await setupProject();
+
+      const targetId = (
+        await request(app)
+          .post(`/api/projects/${projectId}/tasks`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ title: 'Target' })
+          .expect(201)
+      ).body.task.id as string;
+      const otherId = (
+        await request(app)
+          .post(`/api/projects/${projectId}/tasks`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ title: 'Other' })
+          .expect(201)
+      ).body.task.id as string;
+
+      const [delRes, addDepRes] = await Promise.all([
+        request(app)
+          .delete(`/api/tasks/${targetId}`)
+          .set('Authorization', `Bearer ${adminToken}`),
+        request(app)
+          .patch(`/api/tasks/${otherId}`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ dependsOn: [targetId] }),
+      ]);
+
+      expect([204, 409]).toContain(delRes.status);
+      expect([200, 400]).toContain(addDepRes.status);
+
+      const targetExists = Boolean(await Task.findById(targetId).lean());
+      const otherDoc = await Task.findById(otherId).lean();
+      if (!targetExists) {
+        expect(otherDoc?.dependsOn.map((d) => d.toString()) ?? []).not.toContain(targetId);
+      }
+    });
+  });
+
+  describe('P1 — Auth cookies, CSRF, concurrency, rate limiting & leases', () => {
+    it('allows only one winner when two refresh requests reuse the same cookie concurrently', async () => {
+      const { adminCookie } = await setupProject();
+
+      const [r1, r2] = await Promise.all([
+        request(app).post('/api/auth/refresh').set('Cookie', adminCookie),
+        request(app).post('/api/auth/refresh').set('Cookie', adminCookie),
+      ]);
+
+      expect([r1.status, r2.status].sort()).toEqual([200, 401]);
+    });
+
+    it('rejects expired refresh cookies and cross-site CSRF origins', async () => {
+      const { adminToken, adminCookie } = await setupProject();
+
+      const expiredRefresh = jwt.sign(
+        { sub: '507f1f77bcf86cd799439011', email: 'exp@test.local', role: 'MEMBER', type: 'refresh' },
+        process.env.JWT_REFRESH_SECRET as string,
+        { expiresIn: -10 }
+      );
+      const expRes = await request(app)
+        .post('/api/auth/refresh')
+        .set('Cookie', `${REFRESH_COOKIE_NAME}=${expiredRefresh}`)
+        .expect(401);
+      expect(expRes.body.error.code).toBe('REFRESH_TOKEN_EXPIRED');
+
+      const badOrigin = await request(app)
+        .post('/api/auth/refresh')
+        .set('Cookie', adminCookie)
+        .set('Origin', 'https://evil.example.com')
+        .expect(403);
+      expect(badOrigin.body.error.code).toBe('CSRF_ORIGIN_REJECTED');
+
+      const crossSite = await request(app)
+        .post('/api/auth/logout')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .set('Cookie', adminCookie)
+        .set('Sec-Fetch-Site', 'cross-site')
+        .expect(403);
+      expect(crossSite.body.error.code).toBe('CSRF_ORIGIN_REJECTED');
+    });
+
+    it('prevents stale workers from completing after expiry or reclaim and caps logs at 200', async () => {
+      const { projectId, adminToken, workerToken, workerId } = await setupProject();
+
+      const taskId = (
+        await request(app)
+          .post(`/api/projects/${projectId}/tasks`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ title: 'Stale Guard Job', maxAttempts: 3 })
+          .expect(201)
+      ).body.task.id as string;
+
+      await request(app)
+        .post(`/api/projects/${projectId}/jobs/claim`)
+        .set('Authorization', `Bearer ${workerToken}`)
+        .send({ workerId: 'worker-old' })
+        .expect(200);
+
+      // Expire lease and verify old worker cannot complete it.
+      await Task.updateOne(
+        { _id: taskId },
+        {
+          $set: { leaseExpiresAt: new Date(Date.now() - 2_000) },
+          $push: {
+            executionLogs: {
+              $each: Array.from({ length: 205 }, (_, i) => ({
+                timestamp: new Date(),
+                level: 'INFO' as const,
+                message: `log-${i}`,
+              })),
+            },
+          },
+        }
+      );
+
+      const expiredComplete = await request(app)
+        .post(`/api/tasks/${taskId}/complete`)
+        .set('Authorization', `Bearer ${workerToken}`)
+        .send({ workerId: 'worker-old' })
+        .expect(409);
+      expect(expiredComplete.body.error.code).toBe('LEASE_EXPIRED');
+
+      // New worker reclaims -> log array gets bounded back to 200.
+      const reclaim = await request(app)
+        .post(`/api/projects/${projectId}/jobs/claim`)
+        .set('Authorization', `Bearer ${workerToken}`)
+        .send({ workerId: 'worker-new' })
+        .expect(200);
+      expect(reclaim.body.task.executionLogs.length).toBeLessThanOrEqual(200);
+      expect(reclaim.body.task.workerId).toBe('worker-new');
+      expect(reclaim.body.task.claimedBy).toBe(workerId);
+
+      // Old worker cannot overwrite new worker's running task.
+      await request(app)
+        .post(`/api/tasks/${taskId}/fail`)
+        .set('Authorization', `Bearer ${workerToken}`)
+        .send({ workerId: 'worker-old' })
+        .expect(409);
+
+      const persisted = await Task.findById(taskId).lean();
+      expect(persisted?.status).toBe('RUNNING');
+      expect(persisted?.workerId).toBe('worker-new');
+      expect(persisted?.attempts).toBe(2);
+    });
+
+    it('throttles requests with 429 RATE_LIMITED and resets after window', async () => {
+      const miniApp = express();
+      miniApp.use(createRateLimiter({ name: 'unit_test', windowMs: 120, max: 2 }));
+      miniApp.get('/ping', (_req, res) => res.json({ ok: true }));
+      miniApp.use(errorHandler);
+
+      await request(miniApp).get('/ping').expect(200);
+      await request(miniApp).get('/ping').expect(200);
+      const blocked = await request(miniApp).get('/ping').expect(429);
+      expect(blocked.body.error.code).toBe('RATE_LIMITED');
+      expect(blocked.headers['retry-after']).toBeTruthy();
+
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      await request(miniApp).get('/ping').expect(200);
+    });
+  });
+
+  describe('P1 — Graph limits & iterative DFS safety', () => {
+    it('enforces MAX_DEPS_PER_TASK, MAX_GRAPH_DEPTH without recursion, and MAX_TASKS_PER_PROJECT', async () => {
+      // Excessive dependencies rejected.
+      const baseRefs = Array.from({ length: MAX_DEPS_PER_TASK + 1 }, (_, i) => ({
+        id: new mongoose.Types.ObjectId().toString(),
+        dependsOn: [],
+        status: 'COMPLETED' as const,
+      }));
+      expect(() =>
+        validateDependencies(
+          baseRefs,
+          'new',
+          baseRefs.map((r) => r.id)
+        )
+      ).toThrow(/cannot have more than/);
+
+      // Deep chain beyond MAX_GRAPH_DEPTH rejected iteratively without stack overflow.
+      const chainIds = Array.from({ length: MAX_GRAPH_DEPTH + 2 }, (_, i) => `node-${i}`);
+      const chainRefs = chainIds.map((id, idx) => ({
+        id,
+        dependsOn: idx === 0 ? [] : [chainIds[idx - 1] as string],
+        status: 'PENDING' as const,
+      }));
+      expect(() => validateDependencies(chainRefs, 'tail', [chainIds[chainIds.length - 1] as string])).toThrow(
+        /maximum allowed depth/
+      );
+
+      // MAX_TASKS_PER_PROJECT enforced server-side.
+      const { projectId, adminToken } = await setupProject();
+      const projectOid = new mongoose.Types.ObjectId(projectId);
+      await Task.insertMany(
+        Array.from({ length: MAX_TASKS_PER_PROJECT }, (_, i) => ({
+          projectId: projectOid,
+          title: `Task ${i}`,
+          status: 'READY',
+          priority: 5,
+          dependsOn: [],
+          attempts: 0,
+          maxAttempts: 3,
+          needsUnlock: false,
+          executionLogs: [],
+        }))
+      );
+
+      const overflowRes = await request(app)
+        .post(`/api/projects/${projectId}/tasks`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ title: 'Task 501' })
+        .expect(400);
+      expect(overflowRes.body.error.code).toBe('GRAPH_LIMIT_EXCEEDED');
+    });
+  });
+});

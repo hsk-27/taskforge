@@ -36,6 +36,13 @@ export async function getDag(req: Request, res: Response): Promise<void> {
   res.status(200).json(dag);
 }
 
+export async function reconcileDag(req: Request, res: Response): Promise<void> {
+  const user = getAuthUser(req);
+  const { projectId } = parseInput(projectIdParamSchema, req.params);
+  const result = await taskService.reconcileDag(projectId, user.id);
+  res.status(200).json(result);
+}
+
 export async function claimJob(req: Request, res: Response): Promise<void> {
   const user = getAuthUser(req);
   const { projectId } = parseInput(projectIdParamSchema, req.params);

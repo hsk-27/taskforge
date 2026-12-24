@@ -4,6 +4,7 @@ import { env } from './config/env.js';
 import { Project } from './models/project.model.js';
 import { Task } from './models/task.model.js';
 import { User } from './models/user.model.js';
+import { assertSafeSeedEnvironment } from './utils/seedGuard.js';
 
 const DEMO_PASSWORD = 'Password123!';
 
@@ -29,6 +30,7 @@ async function upsertUser(
 }
 
 async function seed(): Promise<void> {
+  assertSafeSeedEnvironment(env.NODE_ENV);
   await connectDatabase(env.MONGODB_URI);
   console.log('[Seed] Connected to MongoDB');
 

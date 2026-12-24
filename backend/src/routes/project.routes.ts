@@ -19,6 +19,7 @@ projectRouter.delete('/:projectId/members/:userId', projectController.removeMemb
 projectRouter.get('/:projectId/tasks', taskController.listTasks);
 projectRouter.post('/:projectId/tasks', taskController.createTask);
 projectRouter.get('/:projectId/dag', taskController.getDag);
+projectRouter.post('/:projectId/dag/reconcile', taskController.reconcileDag);
 
 projectRouter.post('/:projectId/jobs/claim', taskController.claimJob);
 projectRouter.post('/:projectId/jobs/recover', taskController.recoverLeases);

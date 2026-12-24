@@ -1,6 +1,7 @@
 import type { Types } from 'mongoose';
 import { Task, type TaskDocument, type TaskStatus } from '../models/task.model.js';
 import { AppError } from '../utils/errors.js';
+import { withProjectGraphLock } from './graphLock.service.js';
 
 export interface DagNodeRef {
   id: string;
@@ -36,16 +37,22 @@ export interface DagView {
 }
 
 export const MAX_EXECUTION_LOGS = 200;
+export const MAX_TASKS_PER_PROJECT = 500;
+export const MAX_DEPS_PER_TASK = 50;
+export const MAX_GRAPH_DEPTH = 200;
 
 const UNVISITED = 0;
 const VISITING = 1;
 const VISITED = 2;
 
 /**
- * Validates that proposed dependencies exist within the project and introduce no cycle.
- * Uses standard 3-color DFS over the dependency graph (task -> prerequisite tasks).
- * Note: For single-node MongoDB without multi-document transactions, cycle validation
- * assumes writes to interdependent edges aren't racing concurrently across two tasks.
+ * Validates that proposed dependencies exist within the project, stay within
+ * configured graph bounds, and introduce no cycle.
+ *
+ * Uses an iterative 3-color DFS (no recursion) to eliminate call-stack overflow
+ * risk on deep chains. Callers must hold `withProjectGraphLock(projectId)` when
+ * persisting the validated change so concurrent opposing mutations cannot create
+ * a write-skew cycle.
  */
 export function validateDependencies(
   existingTasks: DagNodeRef[],
@@ -53,16 +60,21 @@ export function validateDependencies(
   rawDependsOn: string[]
 ): string[] {
   const uniqueDependsOn = Array.from(new Set(rawDependsOn));
-  const existingIds = new Set(existingTasks.map((t) => t.id));
+  if (uniqueDependsOn.length > MAX_DEPS_PER_TASK) {
+    throw new AppError(
+      400,
+      'GRAPH_LIMIT_EXCEEDED',
+      `A task cannot have more than ${MAX_DEPS_PER_TASK} dependencies`,
+      { maxDependenciesPerTask: MAX_DEPS_PER_TASK, actual: uniqueDependsOn.length }
+    );
+  }
 
+  const existingIds = new Set(existingTasks.map((t) => t.id));
   for (const depId of uniqueDependsOn) {
     if (depId === targetTaskId) {
-      throw new AppError(
-        400,
-        'CYCLIC_DEPENDENCY',
-        'A task cannot depend on itself',
-        { cycle: [targetTaskId, targetTaskId] }
-      );
+      throw new AppError(400, 'CYCLIC_DEPENDENCY', 'A task cannot depend on itself', {
+        cycle: [targetTaskId, targetTaskId],
+      });
     }
     if (!existingIds.has(depId)) {
       throw new AppError(
@@ -80,37 +92,67 @@ export function validateDependencies(
   adjacency.set(targetTaskId, uniqueDependsOn);
 
   const color = new Map<string, number>();
-  const stack: string[] = [];
+  const depthMemo = new Map<string, number>();
+  const pathStack: string[] = [];
 
-  const dfs = (nodeId: string): void => {
-    color.set(nodeId, VISITING);
-    stack.push(nodeId);
-
-    const deps = adjacency.get(nodeId) ?? [];
-    for (const depId of deps) {
-      const state = color.get(depId) ?? UNVISITED;
-      if (state === VISITING) {
-        const cycleStart = stack.indexOf(depId);
-        const cycle = cycleStart >= 0 ? [...stack.slice(cycleStart), depId] : [nodeId, depId];
-        throw new AppError(
-          400,
-          'CYCLIC_DEPENDENCY',
-          'Task dependencies must form a directed acyclic graph (DAG); cycle detected',
-          { cycle }
-        );
-      }
-      if (state === UNVISITED) {
-        dfs(depId);
-      }
+  for (const startId of adjacency.keys()) {
+    if ((color.get(startId) ?? UNVISITED) !== UNVISITED) {
+      continue;
     }
 
-    stack.pop();
-    color.set(nodeId, VISITED);
-  };
+    const frames: Array<{ nodeId: string; nextIdx: number }> = [{ nodeId: startId, nextIdx: 0 }];
+    color.set(startId, VISITING);
+    pathStack.push(startId);
 
-  for (const nodeId of adjacency.keys()) {
-    if ((color.get(nodeId) ?? UNVISITED) === UNVISITED) {
-      dfs(nodeId);
+    while (frames.length > 0) {
+      const frame = frames[frames.length - 1];
+      if (!frame) {
+        break;
+      }
+
+      const deps = adjacency.get(frame.nodeId) ?? [];
+      if (frame.nextIdx < deps.length) {
+        const depId = deps[frame.nextIdx];
+        frame.nextIdx += 1;
+        if (depId === undefined) {
+          continue;
+        }
+        const state = color.get(depId) ?? UNVISITED;
+        if (state === VISITING) {
+          const cycleStart = pathStack.indexOf(depId);
+          const cycle =
+            cycleStart >= 0 ? [...pathStack.slice(cycleStart), depId] : [frame.nodeId, depId];
+          throw new AppError(
+            400,
+            'CYCLIC_DEPENDENCY',
+            'Task dependencies must form a directed acyclic graph (DAG); cycle detected',
+            { cycle }
+          );
+        }
+        if (state === UNVISITED) {
+          color.set(depId, VISITING);
+          pathStack.push(depId);
+          frames.push({ nodeId: depId, nextIdx: 0 });
+        }
+      } else {
+        let maxDepDepth = 0;
+        for (const depId of deps) {
+          maxDepDepth = Math.max(maxDepDepth, depthMemo.get(depId) ?? 0);
+        }
+        const nodeDepth = deps.length === 0 ? 0 : maxDepDepth + 1;
+        if (nodeDepth > MAX_GRAPH_DEPTH) {
+          throw new AppError(
+            400,
+            'GRAPH_LIMIT_EXCEEDED',
+            `Dependency chain exceeds maximum allowed depth of ${MAX_GRAPH_DEPTH}`,
+            { maxGraphDepth: MAX_GRAPH_DEPTH, actualDepth: nodeDepth }
+          );
+        }
+        depthMemo.set(frame.nodeId, nodeDepth);
+        color.set(frame.nodeId, VISITED);
+        pathStack.pop();
+        frames.pop();
+      }
     }
   }
 
@@ -246,73 +288,84 @@ export function buildDagView(tasks: TaskDocument[]): DagView {
 }
 
 /**
- * Finds PENDING downstream tasks that depend on `completedTaskId` and atomically
- * transitions each to READY once all of its prerequisites are COMPLETED.
+ * Authoritatively reconciles readiness for all PENDING tasks in a project under
+ * the project's distributed MongoDB graph lock.
+ *
+ * - Because readiness checks and dependency mutations share the same project lock,
+ *   concurrent prerequisite completions and dependency edits cannot lose an unlock.
+ * - Completed tasks carry a durable `needsUnlock: true` marker set atomically when
+ *   completing; if a process crashes before reconciling, subsequent calls to
+ *   `reconcileProjectReadiness`, `recoverExpiredLeases`, or `claimNextJob` recover it.
  */
-export async function unlockDependentTasks(
-  projectId: Types.ObjectId,
-  completedTaskId: Types.ObjectId
-): Promise<TaskDocument[]> {
-  const candidates = await Task.find({
-    projectId,
-    dependsOn: completedTaskId,
-    status: 'PENDING',
-  });
+export async function reconcileProjectReadiness(projectId: Types.ObjectId): Promise<TaskDocument[]> {
+  return withProjectGraphLock(projectId, async (ctx) => {
+    ctx.assertStillHeld();
 
-  if (candidates.length === 0) {
-    return [];
-  }
+    const tasks = await Task.find(
+      { projectId },
+      { status: 1, dependsOn: 1, needsUnlock: 1 }
+    ).lean();
 
-  const prereqIdStrings = new Set<string>();
-  for (const candidate of candidates) {
-    for (const depId of candidate.dependsOn) {
-      prereqIdStrings.add(depId.toString());
-    }
-  }
+    const statusById = new Map<string, TaskStatus>();
+    const dirtyCompletedIds: Types.ObjectId[] = [];
+    const pendingCandidates: Array<{ _id: Types.ObjectId; depIds: string[] }> = [];
 
-  const prereqTasks = await Task.find(
-    { projectId, _id: { $in: Array.from(prereqIdStrings) } },
-    { status: 1 }
-  ).lean();
-
-  const statusById = new Map<string, TaskStatus>(
-    prereqTasks.map((t) => [t._id.toString(), t.status])
-  );
-
-  const unlocked: TaskDocument[] = [];
-  const now = new Date();
-
-  for (const candidate of candidates) {
-    const depIds = candidate.dependsOn.map((d) => d.toString());
-    if (!areDependenciesCompleted(statusById, depIds)) {
-      continue;
+    for (const task of tasks) {
+      statusById.set(task._id.toString(), task.status);
+      if (task.status === 'COMPLETED' && task.needsUnlock) {
+        dirtyCompletedIds.push(task._id);
+      }
+      if (task.status === 'PENDING') {
+        pendingCandidates.push({
+          _id: task._id,
+          depIds: task.dependsOn.map((d) => d.toString()),
+        });
+      }
     }
 
-    // Conditional update prevents racing completions from overwriting a RUNNING task.
-    const updated = await Task.findOneAndUpdate(
-      { _id: candidate._id, status: 'PENDING' },
-      {
-        $set: { status: 'READY' },
-        $push: {
-          executionLogs: {
-            $each: [
-              {
-                timestamp: now,
-                level: 'INFO',
-                message: 'All prerequisite tasks completed; transitioned to READY',
-              },
-            ],
-            $slice: -MAX_EXECUTION_LOGS,
+    const unlocked: TaskDocument[] = [];
+    const now = new Date();
+
+    for (const candidate of pendingCandidates) {
+      if (!areDependenciesCompleted(statusById, candidate.depIds)) {
+        continue;
+      }
+
+      ctx.assertStillHeld();
+      const updated = await Task.findOneAndUpdate(
+        { _id: candidate._id, projectId, status: 'PENDING' },
+        {
+          $set: { status: 'READY' },
+          $push: {
+            executionLogs: {
+              $each: [
+                {
+                  timestamp: now,
+                  level: 'INFO',
+                  message: 'All prerequisite tasks completed; transitioned to READY',
+                },
+              ],
+              $slice: -MAX_EXECUTION_LOGS,
+            },
           },
         },
-      },
-      { returnDocument: 'after' }
-    );
+        { returnDocument: 'after' }
+      );
 
-    if (updated) {
-      unlocked.push(updated);
+      if (updated) {
+        unlocked.push(updated);
+      }
     }
-  }
 
-  return unlocked;
+    // Clear only the dirty markers that were visible in this pass so a task completed
+    // concurrently during this loop retains its durable marker for the next pass.
+    if (dirtyCompletedIds.length > 0) {
+      await Task.updateMany(
+        { projectId, _id: { $in: dirtyCompletedIds }, status: 'COMPLETED' },
+        { $set: { needsUnlock: false } }
+      );
+    }
+
+    return unlocked;
+  });
 }

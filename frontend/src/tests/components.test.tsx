@@ -1,0 +1,309 @@
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { LogsDrawer } from '../components/LogsDrawer';
+import { MembersPanel } from '../components/MembersPanel';
+import { ProtectedRoute } from '../components/ProtectedRoute';
+import { TaskModal } from '../components/TaskModal';
+import { AuthProvider } from '../context/AuthContext';
+import { ApiError } from '../lib/api';
+import { LoginPage } from '../pages/LoginPage';
+import { ProjectsPage } from '../pages/ProjectsPage';
+import { RegisterPage } from '../pages/RegisterPage';
+import type { ProjectDetail, TaskItem } from '../types/api';
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+const DEMO_USER = {
+  id: 'u-1',
+  name: 'Ada Owner',
+  email: 'ada@example.com',
+  role: 'ADMIN' as const,
+  createdAt: new Date().toISOString(),
+};
+
+const SAMPLE_TASKS: TaskItem[] = [
+  {
+    id: 't-1',
+    projectId: 'p-1',
+    title: 'Checkout Repo',
+    description: 'Pull latest commit',
+    status: 'COMPLETED',
+    priority: 10,
+    dependsOn: [],
+    claimedBy: 'u-3',
+    workerId: 'runner-1',
+    leaseExpiresAt: null,
+    attempts: 1,
+    maxAttempts: 3,
+    executionLogs: [
+      { timestamp: '2026-12-23T04:00:00.000Z', level: 'INFO', message: 'Task completed' },
+      { timestamp: '2026-12-23T04:01:00.000Z', level: 'WARN', message: 'Transient retry' },
+    ],
+    createdAt: '2026-12-23T04:00:00.000Z',
+    updatedAt: '2026-12-23T04:01:00.000Z',
+  },
+  {
+    id: 't-2',
+    projectId: 'p-1',
+    title: 'Build Image',
+    description: 'Build container',
+    status: 'PENDING',
+    priority: 8,
+    dependsOn: ['t-1'],
+    claimedBy: null,
+    workerId: null,
+    leaseExpiresAt: null,
+    attempts: 0,
+    maxAttempts: 3,
+    executionLogs: [],
+    createdAt: '2026-12-23T04:00:00.000Z',
+    updatedAt: '2026-12-23T04:00:00.000Z',
+  },
+];
+
+describe('TaskForge Frontend Components', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('redirects unauthenticated users to /login without storing tokens in localStorage', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      jsonResponse({ error: { code: 'REFRESH_TOKEN_MISSING', message: 'Missing cookie' } }, 401)
+    );
+
+    render(
+      <AuthProvider>
+        <MemoryRouter initialEntries={['/projects']}>
+          <Routes>
+            <Route path="/login" element={<div>Login Screen</div>} />
+            <Route
+              path="/projects"
+              element={
+                <ProtectedRoute>
+                  <div>Protected Content</div>
+                </ProtectedRoute>
+              }
+            />
+          </Routes>
+        </MemoryRouter>
+      </AuthProvider>
+    );
+
+    await waitFor(() => expect(screen.getByText('Login Screen')).toBeInTheDocument());
+    expect(fetchSpy).toHaveBeenCalledWith(
+      '/api/auth/refresh',
+      expect.objectContaining({ method: 'POST', credentials: 'include' })
+    );
+    expect(localStorage.length).toBe(0);
+  });
+
+  it('restores session via HttpOnly refresh cookie and surfaces login errors', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        jsonResponse({ error: { code: 'REFRESH_TOKEN_MISSING', message: 'No cookie' } }, 401)
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ error: { code: 'INVALID_CREDENTIALS', message: 'Invalid email or password' } }, 401)
+      );
+
+    render(
+      <AuthProvider>
+        <MemoryRouter initialEntries={['/login']}>
+          <Routes>
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/projects" element={<div>Projects Home</div>} />
+          </Routes>
+        </MemoryRouter>
+      </AuthProvider>
+    );
+
+    await waitFor(() => expect(screen.getByRole('button', { name: /sign in/i })).toBeInTheDocument());
+    await user.type(screen.getByPlaceholderText('you@company.com'), 'ada@example.com');
+    await user.type(screen.getByPlaceholderText('••••••••'), 'WrongPass123!');
+    await user.click(screen.getByRole('button', { name: /sign in/i }));
+
+    expect(await screen.findByText('Invalid email or password')).toBeInTheDocument();
+  });
+
+  it('submits registration form and redirects to /projects', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        jsonResponse({ error: { code: 'REFRESH_TOKEN_MISSING', message: 'No cookie' } }, 401)
+      )
+      .mockResolvedValueOnce(jsonResponse({ accessToken: 'mem-token', user: DEMO_USER }, 201));
+
+    render(
+      <AuthProvider>
+        <MemoryRouter initialEntries={['/register']}>
+          <Routes>
+            <Route path="/register" element={<RegisterPage />} />
+            <Route path="/projects" element={<div>Projects Home</div>} />
+          </Routes>
+        </MemoryRouter>
+      </AuthProvider>
+    );
+
+    await waitFor(() => expect(screen.getByPlaceholderText('Jordan Rivera')).toBeInTheDocument());
+    await user.type(screen.getByPlaceholderText('Jordan Rivera'), 'Ada Owner');
+    await user.type(screen.getByPlaceholderText('jordan@example.com'), 'ada@example.com');
+    await user.type(screen.getByPlaceholderText('••••••••'), 'StrongPass123!');
+    await user.click(screen.getByRole('button', { name: /create account/i }));
+
+    expect(await screen.findByText('Projects Home')).toBeInTheDocument();
+    expect(localStorage.length).toBe(0);
+  });
+
+  it('renders ProjectsPage empty state and creates a new project', async () => {
+    const user = userEvent.setup();
+    let created = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      if (url === '/api/auth/refresh' && method === 'POST') {
+        return jsonResponse({ accessToken: 'mem-token', user: DEMO_USER }, 200);
+      }
+      if (url === '/api/projects' && method === 'GET') {
+        return jsonResponse({
+          projects: created
+            ? [
+                {
+                  id: 'p-1',
+                  name: 'ETL Core',
+                  description: 'Nightly workflow',
+                  ownerId: 'u-1',
+                  memberCount: 1,
+                  currentUserRole: 'ADMIN',
+                  statusCounts: { PENDING: 0, READY: 1, RUNNING: 0, COMPLETED: 0, FAILED: 0 },
+                  createdAt: new Date().toISOString(),
+                  updatedAt: new Date().toISOString(),
+                },
+              ]
+            : [],
+        });
+      }
+      if (url === '/api/projects' && method === 'POST') {
+        created = true;
+        return jsonResponse(
+          {
+            project: {
+              id: 'p-1',
+              name: 'ETL Core',
+              description: 'Nightly workflow',
+              ownerId: 'u-1',
+              currentUserRole: 'ADMIN',
+              members: [],
+              statusCounts: { PENDING: 0, READY: 0, RUNNING: 0, COMPLETED: 0, FAILED: 0 },
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            },
+          },
+          201
+        );
+      }
+      return jsonResponse({ error: { code: 'NOT_FOUND', message: `Unexpected ${method} ${url}` } }, 404);
+    });
+
+    render(
+      <AuthProvider>
+        <MemoryRouter initialEntries={['/projects']}>
+          <ProtectedRoute>
+            <ProjectsPage />
+          </ProtectedRoute>
+        </MemoryRouter>
+      </AuthProvider>
+    );
+
+    expect(await screen.findByText('No projects yet')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /new project/i }));
+    const dialog = screen.getByRole('dialog');
+    await user.type(within(dialog).getByPlaceholderText(/video transcoding/i), 'ETL Core');
+    await user.click(within(dialog).getByRole('button', { name: /^create project$/i }));
+
+    expect(await screen.findByText('ETL Core')).toBeInTheDocument();
+    expect(screen.getByText('1 ready')).toBeInTheDocument();
+  });
+
+  it('omits locked dependsOn on COMPLETED edits and resolves cycle IDs to task titles', async () => {
+    const user = userEvent.setup();
+    const submitMock = vi.fn().mockResolvedValue(undefined);
+    const onClose = vi.fn();
+
+    const { rerender } = render(
+      <TaskModal
+        open={true}
+        editingTask={SAMPLE_TASKS[0] ?? null}
+        availableTasks={SAMPLE_TASKS}
+        onClose={onClose}
+        onSubmit={submitMock}
+      />
+    );
+
+    expect(screen.getByText(/cannot be modified while a task is COMPLETED/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /save changes/i }));
+    expect(submitMock).toHaveBeenCalledWith(
+      expect.not.objectContaining({ dependsOn: expect.anything() }),
+      't-1'
+    );
+
+    submitMock.mockRejectedValueOnce(
+      new ApiError(400, 'CYCLIC_DEPENDENCY', 'Cycle detected', { cycle: ['t-1', 't-2', 't-1'] })
+    );
+    rerender(
+      <TaskModal
+        open={true}
+        editingTask={SAMPLE_TASKS[1] ?? null}
+        availableTasks={SAMPLE_TASKS}
+        onClose={onClose}
+        onSubmit={submitMock}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: /save changes/i }));
+    expect(
+      await screen.findByText(/Checkout Repo → Build Image → Checkout Repo/)
+    ).toBeInTheDocument();
+  });
+
+  it('displays execution logs and enforces member role-management permissions', () => {
+    const titleMap = new Map(SAMPLE_TASKS.map((t) => [t.id, t.title]));
+    const { rerender } = render(
+      <LogsDrawer task={SAMPLE_TASKS[0] ?? null} taskTitlesById={titleMap} onClose={vi.fn()} />
+    );
+    expect(screen.getByText('Task completed')).toBeInTheDocument();
+    expect(screen.getByText('Transient retry')).toBeInTheDocument();
+
+    const baseProject: ProjectDetail = {
+      id: 'p-1',
+      name: 'Demo',
+      description: '',
+      ownerId: 'u-1',
+      currentUserRole: 'ADMIN',
+      members: [
+        { userId: 'u-1', name: 'Ada', email: 'ada@example.com', role: 'ADMIN' },
+        { userId: 'u-2', name: 'Bob', email: 'bob@example.com', role: 'MEMBER' },
+      ],
+      statusCounts: { PENDING: 0, READY: 0, RUNNING: 0, COMPLETED: 0, FAILED: 0 },
+      createdAt: '',
+      updatedAt: '',
+    };
+
+    rerender(<MembersPanel project={baseProject} onUpdated={vi.fn()} />);
+    expect(screen.getByRole('button', { name: /save member/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /remove/i })).toBeInTheDocument();
+
+    rerender(
+      <MembersPanel project={{ ...baseProject, currentUserRole: 'MEMBER' }} onUpdated={vi.fn()} />
+    );
+    expect(screen.queryByRole('button', { name: /save member/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /remove/i })).not.toBeInTheDocument();
+  });
+});

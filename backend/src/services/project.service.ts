@@ -4,6 +4,7 @@ import { Task, type TaskStatus } from '../models/task.model.js';
 import { User, type Role } from '../models/user.model.js';
 import { AppError } from '../utils/errors.js';
 import { toObjectId } from '../utils/objectId.js';
+import { withProjectGraphLock } from './graphLock.service.js';
 
 export type StatusCounts = Record<TaskStatus, number>;
 
@@ -86,7 +87,8 @@ async function getStatusCountsByProject(
 export async function assertProjectAccess(
   projectId: string,
   userId: string,
-  allowedRoles?: readonly Role[]
+  allowedRoles?: readonly Role[],
+  options: { allowDeleting?: boolean } = {}
 ): Promise<{ project: ProjectDocument; role: Role }> {
   const oid = toObjectId(projectId, 'projectId');
   const project = await Project.findById(oid);
@@ -107,12 +109,23 @@ export async function assertProjectAccess(
     );
   }
 
+  if (!options.allowDeleting && project.deleting) {
+    throw new AppError(
+      409,
+      'PROJECT_DELETING',
+      'Project is currently being deleted and cannot accept requests'
+    );
+  }
+
   return { project, role: member.role };
 }
 
 export async function listProjectsForUser(userId: string): Promise<ProjectSummaryView[]> {
   const userOid = toObjectId(userId, 'userId');
-  const projects = await Project.find({ 'members.userId': userOid }).sort({ createdAt: -1 });
+  const projects = await Project.find({
+    'members.userId': userOid,
+    deleting: { $ne: true },
+  }).sort({ createdAt: -1 });
   const countsMap = await getStatusCountsByProject(projects.map((p) => p._id));
 
   return projects.map((project) => {
@@ -183,6 +196,9 @@ export async function createProject(
     description: input.description,
     ownerId: ownerOid,
     members: [{ userId: ownerOid, role: 'ADMIN' }],
+    graphVersion: 0,
+    graphLock: null,
+    deleting: false,
   });
   return formatProjectDetail(project, 'ADMIN');
 }
@@ -193,20 +209,65 @@ export async function updateProject(
   input: { name?: string; description?: string }
 ): Promise<ProjectDetailView> {
   const { project, role } = await assertProjectAccess(projectId, userId, ['ADMIN']);
+  const setFields: Record<string, unknown> = {};
   if (input.name !== undefined) {
-    project.name = input.name;
+    setFields.name = input.name;
   }
   if (input.description !== undefined) {
-    project.description = input.description;
+    setFields.description = input.description;
   }
-  await project.save();
-  return formatProjectDetail(project, role);
+
+  const updated = await Project.findOneAndUpdate(
+    { _id: project._id, deleting: { $ne: true } },
+    { $set: setFields },
+    { returnDocument: 'after' }
+  );
+  if (!updated) {
+    throw new AppError(
+      409,
+      'PROJECT_DELETING',
+      'Project is currently being deleted and cannot be updated'
+    );
+  }
+  return formatProjectDetail(updated, role);
 }
 
+/**
+ * Recoverable multi-step project deletion safe on standalone MongoDB 7:
+ * 1. Acquire the project graph lock (allowing projects already marked `deleting`).
+ * 2. Persist `deleting: true` so concurrent creates/updates/claims fail with 409 PROJECT_DELETING.
+ * 3. Delete all tasks in the project.
+ * 4. Delete the project document.
+ *
+ * If step 3 or 4 fails mid-flight, `deleting: true` remains persisted and retrying
+ * DELETE /api/projects/:projectId resumes and completes cleanup cleanly.
+ */
 export async function deleteProject(projectId: string, userId: string): Promise<void> {
-  const { project } = await assertProjectAccess(projectId, userId, ['ADMIN']);
-  await Task.deleteMany({ projectId: project._id });
-  await Project.deleteOne({ _id: project._id });
+  const { project } = await assertProjectAccess(projectId, userId, ['ADMIN'], {
+    allowDeleting: true,
+  });
+
+  await withProjectGraphLock(
+    project._id,
+    async (ctx) => {
+      ctx.assertStillHeld();
+      const marked = await Project.findOneAndUpdate(
+        { _id: project._id, 'graphLock.token': ctx.token },
+        { $set: { deleting: true } },
+        { returnDocument: 'after' }
+      );
+      if (!marked) {
+        throw new AppError(404, 'PROJECT_NOT_FOUND', 'Project not found');
+      }
+
+      ctx.assertStillHeld();
+      await Task.deleteMany({ projectId: project._id });
+
+      ctx.assertStillHeld();
+      await Project.deleteOne({ _id: project._id, deleting: true });
+    },
+    { allowDeleting: true, keepLockOnSuccess: true }
+  );
 }
 
 export async function addOrUpdateProjectMember(
@@ -227,14 +288,14 @@ export async function addOrUpdateProjectMember(
 
   // Atomic update-or-insert prevents duplicate member rows under concurrent requests.
   let updated = await Project.findOneAndUpdate(
-    { _id: project._id, 'members.userId': targetUser._id },
+    { _id: project._id, deleting: { $ne: true }, 'members.userId': targetUser._id },
     { $set: { 'members.$.role': input.role } },
     { returnDocument: 'after' }
   );
 
   if (!updated) {
     updated = await Project.findOneAndUpdate(
-      { _id: project._id, 'members.userId': { $ne: targetUser._id } },
+      { _id: project._id, deleting: { $ne: true }, 'members.userId': { $ne: targetUser._id } },
       { $push: { members: { userId: targetUser._id, role: input.role } } },
       { returnDocument: 'after' }
     );
@@ -243,13 +304,17 @@ export async function addOrUpdateProjectMember(
   if (!updated) {
     // Another concurrent call just inserted this user; update their role atomically.
     updated = await Project.findOneAndUpdate(
-      { _id: project._id, 'members.userId': targetUser._id },
+      { _id: project._id, deleting: { $ne: true }, 'members.userId': targetUser._id },
       { $set: { 'members.$.role': input.role } },
       { returnDocument: 'after' }
     );
   }
 
   if (!updated) {
+    const check = await Project.findById(project._id, { deleting: 1 }).lean();
+    if (check?.deleting) {
+      throw new AppError(409, 'PROJECT_DELETING', 'Project is currently being deleted');
+    }
     throw new AppError(404, 'PROJECT_NOT_FOUND', 'Project not found');
   }
 
@@ -268,12 +333,16 @@ export async function removeProjectMember(
 
   const targetOid = toObjectId(targetUserId, 'userId');
   const updated = await Project.findOneAndUpdate(
-    { _id: project._id, 'members.userId': targetOid },
+    { _id: project._id, deleting: { $ne: true }, 'members.userId': targetOid },
     { $pull: { members: { userId: targetOid } } },
     { returnDocument: 'after' }
   );
 
   if (!updated) {
+    const check = await Project.findById(project._id, { deleting: 1 }).lean();
+    if (check?.deleting) {
+      throw new AppError(409, 'PROJECT_DELETING', 'Project is currently being deleted');
+    }
     throw new AppError(404, 'MEMBER_NOT_FOUND', 'User is not a member of this project');
   }
 

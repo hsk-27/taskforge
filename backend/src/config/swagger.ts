@@ -165,10 +165,31 @@ export const openApiSpec = {
   },
   security: [{ bearerAuth: [] }],
   paths: {
+    '/health/live': {
+      get: {
+        tags: ['System'],
+        summary: 'Liveness probe confirming process responsiveness',
+        security: [],
+        responses: {
+          '200': { description: 'Process alive' },
+        },
+      },
+    },
+    '/health/ready': {
+      get: {
+        tags: ['System'],
+        summary: 'Readiness probe checking MongoDB connection state',
+        security: [],
+        responses: {
+          '200': { description: 'Service and database ready' },
+          '503': { description: 'Database disconnected' },
+        },
+      },
+    },
     '/health': {
       get: {
         tags: ['System'],
-        summary: 'Health check including MongoDB connection state',
+        summary: 'Health check including MongoDB connection state (alias of /health/ready)',
         security: [],
         responses: {
           '200': { description: 'Service and database healthy' },
@@ -199,9 +220,10 @@ export const openApiSpec = {
           },
         },
         responses: {
-          '201': { description: 'Registered with access and refresh tokens' },
+          '201': { description: 'Registered; returns accessToken and sets HttpOnly refresh cookie' },
           '400': { description: 'Validation error' },
           '409': { description: 'Email already exists' },
+          '429': { description: 'Rate limit exceeded' },
         },
       },
     },
@@ -226,51 +248,33 @@ export const openApiSpec = {
           },
         },
         responses: {
-          '200': { description: 'Authenticated' },
+          '200': { description: 'Authenticated; returns accessToken and sets HttpOnly refresh cookie' },
           '401': { description: 'Invalid credentials' },
+          '429': { description: 'Rate limit exceeded' },
         },
       },
     },
     '/api/auth/refresh': {
       post: {
         tags: ['Auth'],
-        summary: 'Rotate refresh token and issue new JWT pair',
+        summary: 'Rotate HttpOnly refresh cookie and issue a new access token',
         security: [],
-        requestBody: {
-          required: true,
-          content: {
-            'application/json': {
-              schema: {
-                type: 'object',
-                required: ['refreshToken'],
-                properties: { refreshToken: { type: 'string' } },
-              },
-            },
-          },
-        },
         responses: {
-          '200': { description: 'New tokens issued' },
-          '401': { description: 'Invalid, expired, or revoked refresh token' },
+          '200': { description: 'New access token issued and refresh cookie rotated' },
+          '401': { description: 'Missing, invalid, expired, or revoked refresh cookie' },
+          '403': { description: 'CSRF origin check rejected' },
+          '429': { description: 'Rate limit exceeded' },
         },
       },
     },
     '/api/auth/logout': {
       post: {
         tags: ['Auth'],
-        summary: 'Revoke refresh token (or all active sessions if omitted)',
-        requestBody: {
-          content: {
-            'application/json': {
-              schema: {
-                type: 'object',
-                properties: { refreshToken: { type: 'string' } },
-              },
-            },
-          },
-        },
+        summary: 'Revoke refresh cookie token (or all active sessions if cookie absent) and clear cookie',
         responses: {
           '204': { description: 'Logged out' },
           '401': { description: 'Unauthorized' },
+          '403': { description: 'CSRF origin check rejected' },
         },
       },
     },
@@ -480,6 +484,19 @@ export const openApiSpec = {
           },
           '403': { description: 'Not a project member' },
           '404': { description: 'Project not found' },
+        },
+      },
+    },
+    '/api/projects/{projectId}/dag/reconcile': {
+      post: {
+        tags: ['DAG'],
+        summary: 'Reconcile readiness for PENDING tasks from authoritative completed prerequisites',
+        parameters: [{ name: 'projectId', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: {
+          '200': { description: 'Unlocked tasks list' },
+          '403': { description: 'Not a project member' },
+          '404': { description: 'Project not found' },
+          '409': { description: 'Graph busy or project deleting' },
         },
       },
     },

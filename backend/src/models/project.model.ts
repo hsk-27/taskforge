@@ -6,11 +6,19 @@ export interface IProjectMember {
   role: Role;
 }
 
+export interface IGraphLock {
+  token: string;
+  expiresAt: Date;
+}
+
 export interface IProject {
   name: string;
   description: string;
   ownerId: Types.ObjectId;
   members: IProjectMember[];
+  graphVersion: number;
+  graphLock: IGraphLock | null;
+  deleting: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -27,6 +35,20 @@ const projectMemberSchema = new Schema<IProjectMember>(
     role: {
       type: String,
       enum: ROLES,
+      required: true,
+    },
+  },
+  { _id: false }
+);
+
+const graphLockSchema = new Schema<IGraphLock>(
+  {
+    token: {
+      type: String,
+      required: true,
+    },
+    expiresAt: {
+      type: Date,
       required: true,
     },
   },
@@ -56,6 +78,25 @@ const projectSchema = new Schema<ProjectDocument>(
     members: {
       type: [projectMemberSchema],
       default: [],
+    },
+    // Monotonic revision bumped on serialized graph mutations for multi-instance safety.
+    graphVersion: {
+      type: Number,
+      default: 0,
+      min: 0,
+      required: true,
+    },
+    // Short-lived database lease serializing DAG mutations, unlocks, and deletion per project.
+    graphLock: {
+      type: graphLockSchema,
+      default: null,
+      select: false,
+    },
+    // Recoverable deletion state prevents concurrent writes while tasks are being removed.
+    deleting: {
+      type: Boolean,
+      default: false,
+      required: true,
     },
   },
   {

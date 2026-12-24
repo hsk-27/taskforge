@@ -20,14 +20,6 @@ export const loginSchema = z.object({
   password: z.string().min(1, 'Password is required'),
 });
 
-export const refreshSchema = z.object({
-  refreshToken: z.string().min(1, 'refreshToken is required'),
-});
-
-export const logoutSchema = z.object({
-  refreshToken: z.string().min(1).optional(),
-});
-
 // Project schemas
 export const projectIdParamSchema = z.object({
   projectId: objectIdSchema,
@@ -72,7 +64,7 @@ export const createTaskSchema = z.object({
   description: z.string().trim().max(1000).optional().default(''),
   priority: z.number().int().min(1).max(10).optional().default(5),
   maxAttempts: z.number().int().min(1).max(10).optional().default(3),
-  dependsOn: z.array(objectIdSchema).optional().default([]),
+  dependsOn: z.array(objectIdSchema).max(50, 'Maximum 50 dependencies per task').optional().default([]),
 });
 
 export const updateTaskSchema = z
@@ -81,7 +73,7 @@ export const updateTaskSchema = z
     description: z.string().trim().max(1000).optional(),
     priority: z.number().int().min(1).max(10).optional(),
     maxAttempts: z.number().int().min(1).max(10).optional(),
-    dependsOn: z.array(objectIdSchema).optional(),
+    dependsOn: z.array(objectIdSchema).max(50, 'Maximum 50 dependencies per task').optional(),
   })
   .refine(
     (data) =>

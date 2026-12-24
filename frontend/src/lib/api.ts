@@ -1,8 +1,12 @@
 import type { ApiErrorPayload, AuthResponse } from '../types/api';
 
 const BASE_URL = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/+$/, '');
-const ACCESS_TOKEN_KEY = 'taskforge_access_token';
-const REFRESH_TOKEN_KEY = 'taskforge_refresh_token';
+
+// Keep the short-lived access token in memory only; refresh tokens live in HttpOnly cookies.
+let accessTokenMemory: string | null = null;
+let inFlightRefresh: Promise<AuthResponse | null> | null = null;
+let onUnauthorizedCallback: (() => void) | null = null;
+let serverClockOffsetMs = 0;
 
 export class ApiError extends Error {
   public readonly status: number;
@@ -18,52 +22,68 @@ export class ApiError extends Error {
   }
 }
 
-export function getStoredAccessToken(): string | null {
-  return localStorage.getItem(ACCESS_TOKEN_KEY);
+export function getAccessToken(): string | null {
+  return accessTokenMemory;
 }
 
-export function getStoredRefreshToken(): string | null {
-  return localStorage.getItem(REFRESH_TOKEN_KEY);
+export function setAccessToken(token: string | null): void {
+  accessTokenMemory = token;
 }
 
-export function setStoredTokens(accessToken: string, refreshToken: string): void {
-  localStorage.setItem(ACCESS_TOKEN_KEY, accessToken);
-  localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken);
+export function clearAccessToken(): void {
+  accessTokenMemory = null;
 }
 
-export function clearStoredTokens(): void {
-  localStorage.removeItem(ACCESS_TOKEN_KEY);
-  localStorage.removeItem(REFRESH_TOKEN_KEY);
+/**
+ * Returns the current timestamp aligned with the API server's HTTP Date header
+ * so lease countdowns stay accurate even when container/VM clocks drift slightly.
+ */
+export function getServerNowMs(): number {
+  return Date.now() + serverClockOffsetMs;
 }
 
-let inFlightRefresh: Promise<boolean> | null = null;
-let onUnauthorizedCallback: (() => void) | null = null;
+function syncServerClock(res: Response): void {
+  const dateHeader = res.headers.get('Date');
+  if (!dateHeader) {
+    return;
+  }
+  const parsed = Date.parse(dateHeader);
+  if (Number.isFinite(parsed)) {
+    serverClockOffsetMs = parsed - Date.now();
+  }
+}
 
 export function setUnauthorizedHandler(handler: (() => void) | null): void {
   onUnauthorizedCallback = handler;
 }
 
-async function refreshSession(): Promise<boolean> {
-  const refreshToken = getStoredRefreshToken();
-  if (!refreshToken) {
-    return false;
-  }
-
-  try {
-    const res = await fetch(`${BASE_URL}/api/auth/refresh`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken }),
+/**
+ * Calls POST /api/auth/refresh using the HttpOnly refresh cookie.
+ * Deduplicates simultaneous refresh attempts within the current tab.
+ */
+export async function refreshSession(): Promise<AuthResponse | null> {
+  if (!inFlightRefresh) {
+    inFlightRefresh = (async () => {
+      try {
+        const res = await fetch(`${BASE_URL}/api/auth/refresh`, {
+          method: 'POST',
+          credentials: 'include',
+        });
+        syncServerClock(res);
+        if (!res.ok) {
+          return null;
+        }
+        const data = (await res.json()) as AuthResponse;
+        setAccessToken(data.accessToken);
+        return data;
+      } catch {
+        return null;
+      }
+    })().finally(() => {
+      inFlightRefresh = null;
     });
-    if (!res.ok) {
-      return false;
-    }
-    const data = (await res.json()) as AuthResponse;
-    setStoredTokens(data.accessToken, data.refreshToken);
-    return true;
-  } catch {
-    return false;
   }
+  return inFlightRefresh;
 }
 
 async function parseErrorResponse(res: Response): Promise<ApiError> {
@@ -95,30 +115,24 @@ async function executeRequest<T>(
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
-  if (auth) {
-    const token = getStoredAccessToken();
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
+  if (auth && accessTokenMemory) {
+    headers.Authorization = `Bearer ${accessTokenMemory}`;
   }
 
   const res = await fetch(`${BASE_URL}${path}`, {
     method,
     headers,
+    credentials: 'include',
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
+  syncServerClock(res);
 
   if (res.status === 401 && auth && retryOn401) {
-    if (!inFlightRefresh) {
-      inFlightRefresh = refreshSession().finally(() => {
-        inFlightRefresh = null;
-      });
-    }
-    const refreshed = await inFlightRefresh;
+    const refreshed = await refreshSession();
     if (refreshed) {
       return executeRequest<T>(path, { ...options, retryOn401: false });
     }
-    clearStoredTokens();
+    clearAccessToken();
     onUnauthorizedCallback?.();
   }
 

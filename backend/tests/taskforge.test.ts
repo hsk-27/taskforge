@@ -6,14 +6,36 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Express } from 'express';
 import { createApp } from '../src/app.js';
 import { connectDatabase, disconnectDatabase } from '../src/config/db.js';
+import { resetAllRateLimiters } from '../src/middleware/rateLimit.middleware.js';
 import { Project } from '../src/models/project.model.js';
 import { Task } from '../src/models/task.model.js';
 import { User } from '../src/models/user.model.js';
+import { REFRESH_COOKIE_NAME } from '../src/utils/cookies.js';
 
-interface AuthTokens {
+interface AuthSession {
   accessToken: string;
-  refreshToken: string;
+  refreshCookie: string;
   userId: string;
+}
+
+function firstSetCookie(setCookieHeader: string | string[] | undefined): string {
+  if (Array.isArray(setCookieHeader)) {
+    return setCookieHeader[0] ?? '';
+  }
+  return setCookieHeader ?? '';
+}
+
+function extractRefreshCookie(setCookieHeader: string | string[] | undefined): string {
+  const cookies = Array.isArray(setCookieHeader)
+    ? setCookieHeader
+    : setCookieHeader
+      ? [setCookieHeader]
+      : [];
+  const match = cookies.find((c) => c.startsWith(`${REFRESH_COOKIE_NAME}=`));
+  if (!match) {
+    throw new Error(`Expected ${REFRESH_COOKIE_NAME} cookie in Set-Cookie header`);
+  }
+  return match.split(';')[0] ?? match;
 }
 
 describe('TaskForge API Integration Suite', () => {
@@ -40,6 +62,7 @@ describe('TaskForge API Integration Suite', () => {
   });
 
   beforeEach(async () => {
+    resetAllRateLimiters();
     await Promise.all([User.deleteMany({}), Project.deleteMany({}), Task.deleteMany({})]);
   });
 
@@ -47,25 +70,26 @@ describe('TaskForge API Integration Suite', () => {
     name: string,
     email: string,
     role: 'MEMBER' | 'WORKER' = 'MEMBER'
-  ): Promise<AuthTokens> {
+  ): Promise<AuthSession> {
     const res = await request(app)
       .post('/api/auth/register')
       .send({ name, email, password: 'Password123!', role })
       .expect(201);
 
+    expect(res.body.refreshToken).toBeUndefined();
     return {
       accessToken: res.body.accessToken as string,
-      refreshToken: res.body.refreshToken as string,
+      refreshCookie: extractRefreshCookie(res.headers['set-cookie']),
       userId: res.body.user.id as string,
     };
   }
 
   async function createProjectWithRoles(): Promise<{
     projectId: string;
-    admin: AuthTokens;
-    member: AuthTokens;
-    worker: AuthTokens;
-    outsider: AuthTokens;
+    admin: AuthSession;
+    member: AuthSession;
+    worker: AuthSession;
+    outsider: AuthSession;
   }> {
     const admin = await registerAndLogin('Owner Admin', 'owner@example.com', 'MEMBER');
     const member = await registerAndLogin('Team Member', 'member@example.com', 'MEMBER');
@@ -96,13 +120,22 @@ describe('TaskForge API Integration Suite', () => {
   }
 
   describe('Health & Auth / JWT / RBAC', () => {
-    it('reports healthy MongoDB status on GET /health', async () => {
-      const res = await request(app).get('/health').expect(200);
+    it('reports liveness, readiness, and request ID headers', async () => {
+      const live = await request(app).get('/health/live').expect(200);
+      expect(live.body.status).toBe('ok');
+      expect(live.headers['x-request-id']).toBeTruthy();
+
+      const ready = await request(app).get('/health/ready').expect(200);
+      expect(ready.body.status).toBe('ok');
+      expect(ready.body.database).toBe('connected');
+
+      const res = await request(app).get('/health').set('X-Request-Id', 'req-123').expect(200);
       expect(res.body.status).toBe('ok');
       expect(res.body.database).toBe('connected');
+      expect(res.headers['x-request-id']).toBe('req-123');
     });
 
-    it('registers, logs in, rotates refresh token, and rejects reused refresh token', async () => {
+    it('registers, logs in via HttpOnly cookie, rotates refresh token, and rejects reuse', async () => {
       const registered = await registerAndLogin('Alice Dev', 'alice@example.com', 'MEMBER');
 
       const loginRes = await request(app)
@@ -110,18 +143,25 @@ describe('TaskForge API Integration Suite', () => {
         .send({ email: 'alice@example.com', password: 'Password123!' })
         .expect(200);
       expect(loginRes.body.accessToken).toBeTruthy();
+      expect(loginRes.body.refreshToken).toBeUndefined();
+
+      const rawSetCookie = firstSetCookie(loginRes.headers['set-cookie']);
+      expect(rawSetCookie).toContain('HttpOnly');
+      expect(rawSetCookie).toContain('SameSite=Lax');
+      expect(rawSetCookie).toContain('Path=/api/auth');
 
       const refreshRes = await request(app)
         .post('/api/auth/refresh')
-        .send({ refreshToken: registered.refreshToken })
+        .set('Cookie', registered.refreshCookie)
         .expect(200);
 
-      expect(refreshRes.body.refreshToken).not.toBe(registered.refreshToken);
+      const nextCookie = extractRefreshCookie(refreshRes.headers['set-cookie']);
+      expect(nextCookie).not.toBe(registered.refreshCookie);
 
-      // Reusing the rotated token must be rejected.
+      // Reusing the rotated cookie must be rejected.
       const reuseRes = await request(app)
         .post('/api/auth/refresh')
-        .send({ refreshToken: registered.refreshToken })
+        .set('Cookie', registered.refreshCookie)
         .expect(401);
       expect(reuseRes.body.error.code).toBe('REFRESH_TOKEN_REVOKED');
     });
@@ -150,20 +190,17 @@ describe('TaskForge API Integration Suite', () => {
     it('enforces project membership and role-based access control', async () => {
       const { projectId, member, worker, outsider } = await createProjectWithRoles();
 
-      // Outsider cannot read project or tasks.
       await request(app)
         .get(`/api/projects/${projectId}`)
         .set('Authorization', `Bearer ${outsider.accessToken}`)
         .expect(403);
 
-      // Worker cannot create tasks or manage members.
       await request(app)
         .post(`/api/projects/${projectId}/tasks`)
         .set('Authorization', `Bearer ${worker.accessToken}`)
         .send({ title: 'Unauthorized task' })
         .expect(403);
 
-      // Member can create tasks, but cannot claim jobs or delete the project.
       const taskRes = await request(app)
         .post(`/api/projects/${projectId}/tasks`)
         .set('Authorization', `Bearer ${member.accessToken}`)
@@ -202,7 +239,6 @@ describe('TaskForge API Integration Suite', () => {
         .expect(201);
       const taskBId = taskBRes.body.task.id as string;
 
-      // Attempt to make A depend on B (creates cycle A -> B -> A).
       const cycleRes = await request(app)
         .patch(`/api/tasks/${taskAId}`)
         .set('Authorization', `Bearer ${admin.accessToken}`)
@@ -212,7 +248,6 @@ describe('TaskForge API Integration Suite', () => {
       expect(cycleRes.body.error.code).toBe('CYCLIC_DEPENDENCY');
       expect(Array.isArray(cycleRes.body.error.details.cycle)).toBe(true);
 
-      // Self-dependency must also fail with 400.
       await request(app)
         .patch(`/api/tasks/${taskAId}`)
         .set('Authorization', `Bearer ${admin.accessToken}`)
@@ -248,7 +283,6 @@ describe('TaskForge API Integration Suite', () => {
       expect(bRes.body.task.status).toBe('READY');
       expect(cRes.body.task.status).toBe('PENDING');
 
-      // Check topological DAG endpoint.
       const dagRes = await request(app)
         .get(`/api/projects/${projectId}/dag`)
         .set('Authorization', `Bearer ${worker.accessToken}`)
@@ -257,7 +291,6 @@ describe('TaskForge API Integration Suite', () => {
       expect(dagRes.body.layers).toHaveLength(2);
       expect(dagRes.body.topologicalOrder.indexOf(taskCId)).toBe(2);
 
-      // Claim & complete Extract A (highest priority). C must remain PENDING.
       const claim1 = await request(app)
         .post(`/api/projects/${projectId}/jobs/claim`)
         .set('Authorization', `Bearer ${worker.accessToken}`)
@@ -278,7 +311,6 @@ describe('TaskForge API Integration Suite', () => {
         .expect(200);
       expect(cMid.body.task.status).toBe('PENDING');
 
-      // Claim & complete Extract B. C must now automatically transition to READY.
       const claim2 = await request(app)
         .post(`/api/projects/${projectId}/jobs/claim`)
         .set('Authorization', `Bearer ${worker.accessToken}`)
@@ -337,7 +369,6 @@ describe('TaskForge API Integration Suite', () => {
         .expect(201);
       const taskId = taskRes.body.task.id as string;
 
-      // Worker alpha claims attempt 1.
       const claim1 = await request(app)
         .post(`/api/projects/${projectId}/jobs/claim`)
         .set('Authorization', `Bearer ${worker.accessToken}`)
@@ -345,7 +376,6 @@ describe('TaskForge API Integration Suite', () => {
         .expect(200);
       expect(claim1.body.task.attempts).toBe(1);
 
-      // Worker beta cannot complete worker alpha's active lease.
       const hijackRes = await request(app)
         .post(`/api/tasks/${taskId}/complete`)
         .set('Authorization', `Bearer ${worker.accessToken}`)
@@ -353,7 +383,6 @@ describe('TaskForge API Integration Suite', () => {
         .expect(409);
       expect(hijackRes.body.error.code).toBe('LEASE_NOT_OWNED');
 
-      // Worker alpha fails attempt 1 -> re-queued to READY.
       const fail1 = await request(app)
         .post(`/api/tasks/${taskId}/fail`)
         .set('Authorization', `Bearer ${worker.accessToken}`)
@@ -362,7 +391,6 @@ describe('TaskForge API Integration Suite', () => {
       expect(fail1.body.requeued).toBe(true);
       expect(fail1.body.task.status).toBe('READY');
 
-      // Simulate lease expiry on attempt 1 in order to verify stale recovery on attempt 2.
       await Task.updateOne(
         { _id: taskId },
         {
@@ -375,7 +403,6 @@ describe('TaskForge API Integration Suite', () => {
         }
       );
 
-      // Worker beta reclaims expired lease atomically (attempts increments to 2).
       const reclaim = await request(app)
         .post(`/api/projects/${projectId}/jobs/claim`)
         .set('Authorization', `Bearer ${worker.accessToken}`)
@@ -385,7 +412,6 @@ describe('TaskForge API Integration Suite', () => {
       expect(reclaim.body.task.workerId).toBe('worker-beta');
       expect(reclaim.body.task.attempts).toBe(2);
 
-      // Failing attempt 2 exhausts maxAttempts -> terminal FAILED.
       const fail2 = await request(app)
         .post(`/api/tasks/${taskId}/fail`)
         .set('Authorization', `Bearer ${worker.accessToken}`)
@@ -413,35 +439,30 @@ describe('TaskForge API Integration Suite', () => {
         .expect(201);
       const childId = childRes.body.task.id as string;
 
-      // Cannot delete a task that has downstream dependents.
       const depDelRes = await request(app)
         .delete(`/api/tasks/${parentId}`)
         .set('Authorization', `Bearer ${admin.accessToken}`)
         .expect(409);
       expect(depDelRes.body.error.code).toBe('TASK_HAS_DEPENDENTS');
 
-      // Claim parent (attempt 1/1).
       await request(app)
         .post(`/api/projects/${projectId}/jobs/claim`)
         .set('Authorization', `Bearer ${worker.accessToken}`)
         .send({ workerId: 'worker-1' })
         .expect(200);
 
-      // Cannot delete a RUNNING task, and cannot change its dependencies.
       const runDelRes = await request(app)
         .delete(`/api/tasks/${parentId}`)
         .set('Authorization', `Bearer ${admin.accessToken}`)
         .expect(409);
       expect(runDelRes.body.error.code).toBe('TASK_RUNNING');
 
-      // Sending unchanged dependsOn with a title update is allowed on RUNNING tasks.
       await request(app)
         .patch(`/api/tasks/${parentId}`)
         .set('Authorization', `Bearer ${admin.accessToken}`)
         .send({ title: 'Parent Task Renamed', dependsOn: [] })
         .expect(200);
 
-      // Actually changing dependsOn on a RUNNING task is rejected.
       const depEditRes = await request(app)
         .patch(`/api/tasks/${parentId}`)
         .set('Authorization', `Bearer ${admin.accessToken}`)
@@ -449,7 +470,6 @@ describe('TaskForge API Integration Suite', () => {
         .expect(409);
       expect(depEditRes.body.error.code).toBe('INVALID_TASK_STATE');
 
-      // Expire the lease with attempts == maxAttempts -> recovery sweep marks it FAILED.
       await Task.updateOne(
         { _id: parentId },
         { $set: { leaseExpiresAt: new Date(Date.now() - 5_000) } }
@@ -460,7 +480,6 @@ describe('TaskForge API Integration Suite', () => {
         .expect(200);
       expect(recoverRes.body.failedCount).toBe(1);
 
-      // Child is still PENDING; even if child is FAILED and retried, it must return to PENDING (not READY).
       await Task.updateOne({ _id: childId }, { $set: { status: 'FAILED', attempts: 1 } });
       const retryChild = await request(app)
         .post(`/api/tasks/${childId}/retry`)
@@ -471,23 +490,29 @@ describe('TaskForge API Integration Suite', () => {
   });
 
   describe('Additional Edge Cases', () => {
-    it('revokes refresh tokens on logout and serves OpenAPI spec', async () => {
+    it('revokes refresh cookie on logout, clears cookie, and serves OpenAPI spec', async () => {
       const user = await registerAndLogin('Logout User', 'logout@example.com', 'MEMBER');
 
-      await request(app)
+      const logoutRes = await request(app)
         .post('/api/auth/logout')
         .set('Authorization', `Bearer ${user.accessToken}`)
-        .send({ refreshToken: user.refreshToken })
+        .set('Cookie', user.refreshCookie)
         .expect(204);
+
+      const clearedCookie = firstSetCookie(logoutRes.headers['set-cookie']);
+      expect(clearedCookie).toContain(`${REFRESH_COOKIE_NAME}=;`);
 
       await request(app)
         .post('/api/auth/refresh')
-        .send({ refreshToken: user.refreshToken })
+        .set('Cookie', user.refreshCookie)
         .expect(401);
 
       const specRes = await request(app).get('/api/docs.json').expect(200);
       expect(specRes.body.openapi).toBe('3.0.3');
       expect(specRes.body.paths['/api/projects/{projectId}/jobs/claim']).toBeTruthy();
+      expect(specRes.body.paths['/api/projects/{projectId}/dag/reconcile']).toBeTruthy();
+      expect(specRes.body.paths['/health/live']).toBeTruthy();
+      expect(specRes.body.paths['/health/ready']).toBeTruthy();
     });
 
     it('rejects cross-project dependencies with 400 INVALID_DEPENDENCY', async () => {
@@ -517,7 +542,6 @@ describe('TaskForge API Integration Suite', () => {
     it('avoids duplicate members under concurrent additions and supports project edit/delete', async () => {
       const { projectId, admin, member, outsider } = await createProjectWithRoles();
 
-      // Simultaneously add the same user 4 times with different roles.
       await Promise.all(
         (['MEMBER', 'WORKER', 'MEMBER', 'WORKER'] as const).map((role) =>
           request(app)
@@ -537,7 +561,6 @@ describe('TaskForge API Integration Suite', () => {
       );
       expect(matches).toHaveLength(1);
 
-      // Member cannot update project settings; Admin can.
       await request(app)
         .patch(`/api/projects/${projectId}`)
         .set('Authorization', `Bearer ${member.accessToken}`)
@@ -551,7 +574,6 @@ describe('TaskForge API Integration Suite', () => {
         .expect(200);
       expect(updatedRes.body.project.name).toBe('Renamed Pipeline');
 
-      // Delete project cascades tasks.
       await request(app)
         .post(`/api/projects/${projectId}/tasks`)
         .set('Authorization', `Bearer ${admin.accessToken}`)

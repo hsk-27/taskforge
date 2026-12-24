@@ -10,7 +10,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { ApiError, apiRequest, apiRequestWithStatus } from '../lib/api';
+import { ApiError, apiRequest, apiRequestWithStatus, getServerNowMs } from '../lib/api';
 import { formatLeaseRemaining } from '../lib/format';
 import type { DagNode, DagResponse, Role, TaskItem } from '../types/api';
 import { StatusBadge } from './StatusBadge';
@@ -44,16 +44,17 @@ export function DagSimulatorView({
   const [busy, setBusy] = useState(false);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [events, setEvents] = useState<SimEvent[]>([]);
-  const [nowMs, setNowMs] = useState(Date.now());
+  const [nowMs, setNowMs] = useState(() => getServerNowMs());
 
   const hasRunning = dag?.nodes.some((n) => n.status === 'RUNNING') ?? false;
   useEffect(() => {
     if (!hasRunning) {
       return;
     }
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    setNowMs(getServerNowMs());
+    const id = window.setInterval(() => setNowMs(getServerNowMs()), 1000);
     return () => window.clearInterval(id);
-  }, [hasRunning]);
+  }, [hasRunning, dag]);
 
   const canRunWorker = currentUserRole === 'ADMIN' || currentUserRole === 'WORKER';
 
@@ -257,14 +258,18 @@ export function DagSimulatorView({
   const handleRecover = async () => {
     setBusy(true);
     try {
-      const res = await apiRequest<{ failedCount: number }>(
+      const res = await apiRequest<{ failedCount: number; unlockedCount?: number }>(
         `/api/projects/${projectId}/jobs/recover`,
         { method: 'POST' }
       );
+      const unlockedNote =
+        res.unlockedCount && res.unlockedCount > 0
+          ? ` and unlocked ${res.unlockedCount} pending task(s)`
+          : '';
       pushEvent(
         200,
-        `Recovery sweep transitioned ${res.failedCount} exhausted lease(s) to FAILED`,
-        res.failedCount > 0 ? 'ok' : 'muted'
+        `Recovery sweep transitioned ${res.failedCount} exhausted lease(s) to FAILED${unlockedNote}`,
+        res.failedCount > 0 || (res.unlockedCount ?? 0) > 0 ? 'ok' : 'muted'
       );
       await onRefresh();
     } catch (err) {
@@ -279,10 +284,10 @@ export function DagSimulatorView({
   };
 
   return (
-    <div className="grid gap-6 lg:grid-cols-12">
+    <div className="grid min-w-0 gap-6 lg:grid-cols-12">
       {/* Structured DAG Layer Columns */}
-      <div className="space-y-4 lg:col-span-8">
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
+      <div className="min-w-0 space-y-4 lg:col-span-8">
+        <div className="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-semibold text-slate-900">
@@ -316,11 +321,11 @@ export function DagSimulatorView({
             </div>
           </div>
 
-          <div className="overflow-x-auto pb-2">
-            <div className="flex min-w-max items-start gap-4">
+          <div className="w-full min-w-0 overflow-x-auto pb-2">
+            <div className="flex w-max items-start gap-3">
               {dag.layers.map((layerIds, layerIndex) => (
-                <div key={layerIndex} className="flex items-start gap-4">
-                  <div className="w-60 space-y-2.5">
+                <div key={layerIndex} className="flex items-start gap-3">
+                  <div className="w-52 space-y-2.5">
                     <div className="flex items-center justify-between rounded-lg bg-slate-100 px-3 py-1.5 text-[11px] font-semibold tracking-wide text-slate-600 uppercase">
                       <span>Stage {layerIndex}</span>
                       <span>{layerIds.length}</span>
@@ -347,47 +352,41 @@ export function DagSimulatorView({
                       return (
                         <div
                           key={id}
-                          role="button"
-                          tabIndex={0}
-                          aria-pressed={isSelected}
-                          onClick={() => setSelectedNodeId(isSelected ? null : id)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              setSelectedNodeId(isSelected ? null : id);
-                            }
-                          }}
-                          className={`cursor-pointer rounded-xl border bg-white p-3.5 transition focus:ring-2 focus:ring-indigo-500/40 focus:outline-none ${ringClass}`}
+                          className={`rounded-xl border bg-white p-3.5 transition ${ringClass}`}
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-mono text-[10px] font-semibold text-slate-400">
-                              #{topoIndexById.get(id)}
-                            </span>
-                            <StatusBadge status={node.status} />
-                          </div>
-                          <div className="mt-2 text-sm font-semibold text-slate-900">
-                            {node.title}
-                          </div>
-                          <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500">
-                            <span>P{node.priority}</span>
-                            <span>
-                              Attempts {node.attempts}/{node.maxAttempts}
-                            </span>
-                          </div>
-                          {node.dependsOn.length > 0 && (
-                            <div className="mt-2 border-t border-slate-100 pt-2 text-[11px] text-slate-500">
-                              Waits on:{' '}
-                              {node.dependsOn
-                                .map((depId) => `#${topoIndexById.get(depId) ?? '?'}`)
-                                .join(', ')}
-                            </div>
-                          )}
                           <button
                             type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onSelectTaskLogs(node.id);
-                            }}
+                            aria-pressed={isSelected}
+                            onClick={() => setSelectedNodeId(isSelected ? null : id)}
+                            className="w-full rounded-md text-left focus:ring-2 focus:ring-indigo-500/40 focus:outline-none"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono text-[10px] font-semibold text-slate-400">
+                                #{topoIndexById.get(id)}
+                              </span>
+                              <StatusBadge status={node.status} />
+                            </div>
+                            <div className="mt-2 text-sm font-semibold text-slate-900">
+                              {node.title}
+                            </div>
+                            <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500">
+                              <span>P{node.priority}</span>
+                              <span>
+                                Attempts {node.attempts}/{node.maxAttempts}
+                              </span>
+                            </div>
+                            {node.dependsOn.length > 0 && (
+                              <div className="mt-2 border-t border-slate-100 pt-2 text-[11px] text-slate-500">
+                                Waits on:{' '}
+                                {node.dependsOn
+                                  .map((depId) => `#${topoIndexById.get(depId) ?? '?'}`)
+                                  .join(', ')}
+                              </div>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onSelectTaskLogs(node.id)}
                             className="mt-2 text-[11px] font-medium text-indigo-600 hover:underline"
                           >
                             View logs →
@@ -429,8 +428,8 @@ export function DagSimulatorView({
       </div>
 
       {/* Live Worker Queue Simulator */}
-      <div className="space-y-4 lg:col-span-4">
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
+      <div className="min-w-0 space-y-4 lg:col-span-4">
+        <div className="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
           <div className="flex items-center gap-2">
             <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
               <Cpu className="h-4 w-4" />
@@ -612,9 +611,9 @@ export function DagSimulatorView({
               Trigger a claim or race to inspect live HTTP outcomes.
             </p>
           ) : (
-            <div className="max-h-60 space-y-1.5 overflow-y-auto font-mono text-[11px]">
+            <div className="max-h-60 space-y-1.5 overflow-x-hidden overflow-y-auto font-mono text-[11px]">
               {events.map((ev) => (
-                <div key={ev.id} className="flex items-start gap-2">
+                <div key={ev.id} className="flex flex-wrap items-start gap-x-2 gap-y-0.5 sm:flex-nowrap">
                   <span className="shrink-0 text-slate-500">{ev.time}</span>
                   <span
                     className={`shrink-0 rounded px-1 font-semibold ${
@@ -627,7 +626,7 @@ export function DagSimulatorView({
                   >
                     {ev.statusCode}
                   </span>
-                  <span className="break-words text-slate-200">{ev.summary}</span>
+                  <span className="min-w-0 flex-1 break-words text-slate-200">{ev.summary}</span>
                 </div>
               ))}
             </div>

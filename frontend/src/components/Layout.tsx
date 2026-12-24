@@ -35,7 +35,9 @@ export function Layout({ children }: { children: ReactNode }) {
                 href="/api/docs"
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1 font-medium text-slate-500 transition hover:text-slate-900"
+                aria-label="Open API documentation"
+                title="API Docs"
+                className="inline-flex items-center gap-1 whitespace-nowrap font-medium text-slate-500 transition hover:text-slate-900"
               >
                 <BookOpen className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">API Docs</span>
@@ -44,7 +46,7 @@ export function Layout({ children }: { children: ReactNode }) {
           </div>
 
           {user && (
-            <div className="flex items-center gap-3">
+            <div className="flex shrink-0 items-center gap-3">
               <div className="hidden items-center gap-2 text-right sm:flex">
                 <span className="text-sm font-medium text-slate-800">{user.name}</span>
                 <RoleBadge role={user.role} />
@@ -52,7 +54,7 @@ export function Layout({ children }: { children: ReactNode }) {
               <button
                 type="button"
                 onClick={handleLogout}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
               >
                 <LogOut className="h-3.5 w-3.5" />
                 Sign out

@@ -4,6 +4,9 @@ import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { ApiError } from '../lib/api';
 
+const SHOW_DEMO_CREDENTIALS =
+  import.meta.env.DEV || import.meta.env.VITE_ENABLE_DEMO_LOGIN === 'true';
+
 const DEMO_ACCOUNTS = [
   { label: 'Admin', email: 'admin@taskforge.dev', role: 'Full control + Claim' },
   { label: 'Member', email: 'member@taskforge.dev', role: 'Create & edit tasks' },
@@ -69,7 +72,7 @@ export function LoginPage() {
                 autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="admin@taskforge.dev"
+                placeholder="you@company.com"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none"
               />
             </div>
@@ -96,28 +99,30 @@ export function LoginPage() {
             </button>
           </form>
 
-          <div className="mt-5 border-t border-slate-100 pt-4">
-            <div className="mb-2 text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
-              Seeded demo credentials (Password123!)
+          {SHOW_DEMO_CREDENTIALS && (
+            <div className="mt-5 border-t border-slate-100 pt-4">
+              <div className="mb-2 text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
+                Seeded demo credentials (Password123!)
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {DEMO_ACCOUNTS.map((acct) => (
+                  <button
+                    key={acct.email}
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      setEmail(acct.email);
+                      setPassword('Password123!');
+                    }}
+                    className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-left transition hover:border-indigo-300 hover:bg-indigo-50"
+                  >
+                    <div className="text-xs font-semibold text-slate-800">{acct.label}</div>
+                    <div className="mt-0.5 text-[10px] leading-tight text-slate-500">{acct.role}</div>
+                  </button>
+                ))}
+              </div>
             </div>
-            <div className="grid grid-cols-3 gap-2">
-              {DEMO_ACCOUNTS.map((acct) => (
-                <button
-                  key={acct.email}
-                  type="button"
-                  onClick={() => {
-                    setError(null);
-                    setEmail(acct.email);
-                    setPassword('Password123!');
-                  }}
-                  className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-left transition hover:border-indigo-300 hover:bg-indigo-50"
-                >
-                  <div className="text-xs font-semibold text-slate-800">{acct.label}</div>
-                  <div className="mt-0.5 text-[10px] leading-tight text-slate-500">{acct.role}</div>
-                </button>
-              ))}
-            </div>
-          </div>
+          )}
         </div>
 
         <p className="text-center text-sm text-slate-500">

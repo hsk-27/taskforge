@@ -71,22 +71,24 @@ export function LogsDrawer({ task, taskTitlesById, onClose }: LogsDrawerProps) {
           </div>
           <button
             type="button"
+            aria-label="Close logs drawer"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+            className="shrink-0 rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="flex-1 space-y-6 overflow-y-auto px-6 py-5">
-          <div className="grid grid-cols-2 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs">
-            <div>
+        <div className="flex-1 space-y-6 overflow-x-hidden overflow-y-auto px-5 py-5 sm:px-6">
+          <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs sm:grid-cols-2">
+            <div className="min-w-0">
               <div className="text-slate-500">Task ID</div>
               <button
                 type="button"
                 onClick={() => void handleCopyId()}
+                aria-label="Copy task ID"
                 title="Copy Task ID"
-                className="mt-0.5 inline-flex items-center gap-1.5 font-mono text-slate-800 hover:text-indigo-600"
+                className="mt-0.5 flex max-w-full min-w-0 items-center gap-1.5 font-mono text-slate-800 hover:text-indigo-600"
               >
                 <span className="truncate">{task.id}</span>
                 {copied ? (
@@ -96,13 +98,13 @@ export function LogsDrawer({ task, taskTitlesById, onClose }: LogsDrawerProps) {
                 )}
               </button>
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="text-slate-500">Worker / Lease</div>
-              <div className="mt-0.5 font-mono text-slate-800">
+              <div className="mt-0.5 truncate font-mono text-slate-800">
                 {task.workerId ?? (task.claimedBy ? `user:${task.claimedBy.slice(-6)}` : 'Unclaimed')}
               </div>
             </div>
-            <div className="col-span-2">
+            <div className="min-w-0 sm:col-span-2">
               <div className="text-slate-500">Prerequisites</div>
               <div className="mt-1 flex flex-wrap gap-1.5">
                 {task.dependsOn.length === 0 ? (
@@ -120,8 +122,8 @@ export function LogsDrawer({ task, taskTitlesById, onClose }: LogsDrawerProps) {
               </div>
             </div>
             {task.leaseExpiresAt && (
-              <div className="col-span-2 flex items-center gap-1.5 text-amber-700">
-                <Clock className="h-3.5 w-3.5" />
+              <div className="flex items-center gap-1.5 text-amber-700 sm:col-span-2">
+                <Clock className="h-3.5 w-3.5 shrink-0" />
                 Lease expires at {new Date(task.leaseExpiresAt).toLocaleTimeString()}
               </div>
             )}
@@ -138,9 +140,12 @@ export function LogsDrawer({ task, taskTitlesById, onClose }: LogsDrawerProps) {
                 No log entries recorded yet.
               </p>
             ) : (
-              <div className="space-y-2 rounded-xl bg-slate-950 p-4 font-mono text-xs text-slate-200">
+              <div className="space-y-2.5 overflow-hidden rounded-xl bg-slate-950 p-4 font-mono text-xs text-slate-200">
                 {task.executionLogs.map((entry, idx) => (
-                  <div key={`${entry.timestamp}-${idx}`} className="flex items-start gap-2.5">
+                  <div
+                    key={`${entry.timestamp}-${idx}`}
+                    className="flex flex-wrap items-start gap-x-2.5 gap-y-1 sm:flex-nowrap"
+                  >
                     <span className="shrink-0 text-slate-500">
                       {new Date(entry.timestamp).toLocaleTimeString()}
                     </span>
@@ -149,7 +154,9 @@ export function LogsDrawer({ task, taskTitlesById, onClose }: LogsDrawerProps) {
                     >
                       {entry.level}
                     </span>
-                    <span className="break-words text-slate-100">{entry.message}</span>
+                    <span className="min-w-0 flex-1 break-words text-slate-100">
+                      {entry.message}
+                    </span>
                   </div>
                 ))}
               </div>

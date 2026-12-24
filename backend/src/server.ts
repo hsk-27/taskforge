@@ -1,15 +1,21 @@
 import { createApp } from './app.js';
 import { connectDatabase, disconnectDatabase } from './config/db.js';
 import { env } from './config/env.js';
+import { logger } from './utils/logger.js';
 
 async function bootstrap(): Promise<void> {
   await connectDatabase(env.MONGODB_URI);
-  console.log('[TaskForge] Connected to MongoDB');
+  logger.info('database_connected', { nodeEnv: env.NODE_ENV });
 
   const app = createApp();
   const server = app.listen(env.PORT, () => {
-    console.log(`[TaskForge] API listening on http://localhost:${env.PORT}`);
-    console.log(`[TaskForge] Swagger docs at http://localhost:${env.PORT}/api/docs`);
+    logger.info('server_started', {
+      port: env.PORT,
+      nodeEnv: env.NODE_ENV,
+      cookieSecure: env.COOKIE_SECURE,
+      trustProxy: env.TRUST_PROXY,
+      docsUrl: `http://localhost:${env.PORT}/api/docs`,
+    });
   });
 
   let shuttingDown = false;
@@ -18,10 +24,10 @@ async function bootstrap(): Promise<void> {
       return;
     }
     shuttingDown = true;
-    console.log(`[TaskForge] Received ${signal}, shutting down...`);
+    logger.info('server_shutdown_started', { signal });
 
     const forceTimer = setTimeout(() => {
-      console.error('[TaskForge] Forced exit after shutdown timeout');
+      logger.error('server_shutdown_timeout');
       process.exit(1);
     }, 10_000);
     forceTimer.unref();
@@ -29,6 +35,7 @@ async function bootstrap(): Promise<void> {
     server.close(async () => {
       await disconnectDatabase();
       clearTimeout(forceTimer);
+      logger.info('server_shutdown_complete');
       process.exit(0);
     });
   };
@@ -38,6 +45,6 @@ async function bootstrap(): Promise<void> {
 }
 
 bootstrap().catch((err: unknown) => {
-  console.error('[TaskForge] Failed to start server:', err);
+  logger.error('server_startup_failed', { error: err });
   process.exit(1);
 });

@@ -135,15 +135,16 @@ export function TaskModal({ open, editingTask, availableTasks, onClose, onSubmit
       <div
         role="dialog"
         aria-modal="true"
-        className="w-full max-w-lg rounded-xl border border-slate-200 bg-white shadow-xl"
+        className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-5 py-4">
           <h2 className="text-base font-semibold text-slate-900">
             {editingTask ? 'Edit Task' : 'Create New Task'}
           </h2>
           <button
             type="button"
+            aria-label="Close task modal"
             onClick={onClose}
             className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
           >
@@ -151,7 +152,8 @@ export function TaskModal({ open, editingTask, availableTasks, onClose, onSubmit
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4 p-5">
+        <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+          <div className="flex-1 space-y-4 overflow-y-auto p-5">
           {error && (
             <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-sm text-rose-700">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -232,18 +234,20 @@ export function TaskModal({ open, editingTask, availableTasks, onClose, onSubmit
                 {candidateDeps.map((candidate) => (
                   <label
                     key={candidate.id}
-                    className="flex cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-sm transition hover:bg-slate-50"
+                    className="flex cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm transition hover:bg-slate-50"
                   >
-                    <span className="flex items-center gap-2 truncate">
+                    <span className="flex min-w-0 flex-1 items-center gap-2">
                       <input
                         type="checkbox"
                         checked={dependsOn.includes(candidate.id)}
                         onChange={() => toggleDependency(candidate.id)}
-                        className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                        className="shrink-0 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                       />
                       <span className="truncate font-medium text-slate-800">{candidate.title}</span>
                     </span>
-                    <StatusBadge status={candidate.status} />
+                    <span className="shrink-0">
+                      <StatusBadge status={candidate.status} />
+                    </span>
                   </label>
                 ))}
               </div>
@@ -253,7 +257,9 @@ export function TaskModal({ open, editingTask, availableTasks, onClose, onSubmit
             </p>
           </div>
 
-          <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
+          </div>
+
+          <div className="flex shrink-0 justify-end gap-2 border-t border-slate-100 bg-white px-5 py-3.5">
             <button
               type="button"
               onClick={onClose}

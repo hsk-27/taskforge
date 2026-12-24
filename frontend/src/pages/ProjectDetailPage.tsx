@@ -24,7 +24,7 @@ import { LogsDrawer } from '../components/LogsDrawer';
 import { MembersPanel } from '../components/MembersPanel';
 import { RoleBadge, StatusBadge } from '../components/StatusBadge';
 import { TaskModal, type TaskFormPayload } from '../components/TaskModal';
-import { ApiError, apiRequest } from '../lib/api';
+import { ApiError, apiRequest, getServerNowMs } from '../lib/api';
 import { formatLeaseRemaining } from '../lib/format';
 import type { DagResponse, ProjectDetail, StatusCounts, TaskItem, TaskStatus } from '../types/api';
 
@@ -59,7 +59,7 @@ export function ProjectDetailPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<TaskItem | null>(null);
   const [logsTaskId, setLogsTaskId] = useState<string | null>(null);
-  const [nowMs, setNowMs] = useState(Date.now());
+  const [nowMs, setNowMs] = useState(() => getServerNowMs());
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [projName, setProjName] = useState('');
@@ -144,9 +144,10 @@ export function ProjectDetailPage() {
     if (!hasRunning) {
       return;
     }
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    setNowMs(getServerNowMs());
+    const id = window.setInterval(() => setNowMs(getServerNowMs()), 1000);
     return () => window.clearInterval(id);
-  }, [hasRunning]);
+  }, [hasRunning, tasks]);
 
   // Derive counts directly from `tasks` so filter pills always match the rendered table.
   const liveCounts = useMemo<StatusCounts>(() => {
@@ -310,13 +311,13 @@ export function ProjectDetailPage() {
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {isAdmin && (
                 <button
                   type="button"
                   onClick={openSettings}
                   title="Project settings"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
                 >
                   <Settings className="h-3.5 w-3.5" />
                   Settings
@@ -326,7 +327,7 @@ export function ProjectDetailPage() {
                 type="button"
                 onClick={() => void loadAll(true)}
                 disabled={refreshing}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
                 Refresh
@@ -338,7 +339,7 @@ export function ProjectDetailPage() {
                     setEditingTask(null);
                     setModalOpen(true);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700"
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   Add Task
@@ -355,12 +356,12 @@ export function ProjectDetailPage() {
           )}
 
           {/* Summary Tabs */}
-          <div className="border-b border-slate-200">
-            <nav className="-mb-px flex gap-6 text-sm">
+          <div className="overflow-x-auto overflow-y-hidden border-b border-slate-200">
+            <nav className="flex min-w-max gap-5 text-sm sm:gap-6">
               <button
                 type="button"
                 onClick={() => setActiveTab('board')}
-                className={`inline-flex items-center gap-1.5 border-b-2 px-1 pb-3 font-medium transition ${
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-1 pb-3 font-medium transition ${
                   activeTab === 'board'
                     ? 'border-indigo-600 text-indigo-600'
                     : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -372,7 +373,7 @@ export function ProjectDetailPage() {
               <button
                 type="button"
                 onClick={() => setActiveTab('dag')}
-                className={`inline-flex items-center gap-1.5 border-b-2 px-1 pb-3 font-medium transition ${
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-1 pb-3 font-medium transition ${
                   activeTab === 'dag'
                     ? 'border-indigo-600 text-indigo-600'
                     : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -384,7 +385,7 @@ export function ProjectDetailPage() {
               <button
                 type="button"
                 onClick={() => setActiveTab('members')}
-                className={`inline-flex items-center gap-1.5 border-b-2 px-1 pb-3 font-medium transition ${
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-1 pb-3 font-medium transition ${
                   activeTab === 'members'
                     ? 'border-indigo-600 text-indigo-600'
                     : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -428,11 +429,12 @@ export function ProjectDetailPage() {
                   })}
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <div className="relative">
                     <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                     <input
                       type="search"
+                      aria-label="Filter tasks"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder="Filter tasks..."
@@ -443,7 +445,7 @@ export function ProjectDetailPage() {
                     aria-label="Sort tasks"
                     value={sortBy}
                     onChange={(e) => setSortBy(e.target.value as SortOption)}
-                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none"
+                    className="shrink-0 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none"
                   >
                     <option value="priority">Sort: Priority</option>
                     <option value="createdAt">Sort: Created (FIFO)</option>
@@ -533,6 +535,7 @@ export function ProjectDetailPage() {
                               <div className="flex items-center justify-end gap-1.5">
                                 <button
                                   type="button"
+                                  aria-label={`View execution logs for ${task.title} (${task.executionLogs.length})`}
                                   title="View execution logs"
                                   onClick={() => setLogsTaskId(task.id)}
                                   className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
@@ -543,6 +546,7 @@ export function ProjectDetailPage() {
                                 {canManageTasks && task.status === 'FAILED' && (
                                   <button
                                     type="button"
+                                    aria-label={`Retry failed task ${task.title}`}
                                     title="Retry failed task"
                                     onClick={() => void handleRetryTask(task.id)}
                                     className="rounded-md p-1.5 text-indigo-600 hover:bg-indigo-50"
@@ -553,6 +557,7 @@ export function ProjectDetailPage() {
                                 {canManageTasks && (
                                   <button
                                     type="button"
+                                    aria-label={`Edit task ${task.title}`}
                                     title="Edit task"
                                     onClick={() => {
                                       setEditingTask(task);
@@ -566,6 +571,7 @@ export function ProjectDetailPage() {
                                 {isAdmin && (
                                   <button
                                     type="button"
+                                    aria-label={`Delete task ${task.title}`}
                                     title="Delete task"
                                     onClick={() => void handleDeleteTask(task)}
                                     className="rounded-md p-1.5 text-rose-500 hover:bg-rose-50"
@@ -610,13 +616,14 @@ export function ProjectDetailPage() {
           <div
             role="dialog"
             aria-modal="true"
-            className="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-xl"
+            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
               <h2 className="text-base font-semibold text-slate-900">Project Settings</h2>
               <button
                 type="button"
+                aria-label="Close project settings"
                 onClick={() => setSettingsOpen(false)}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
               >
@@ -652,28 +659,28 @@ export function ProjectDetailPage() {
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none"
                 />
               </div>
-              <div className="flex items-center justify-between border-t border-slate-100 pt-4">
+              <div className="flex flex-col-reverse gap-3 border-t border-slate-100 pt-4 sm:flex-row sm:items-center sm:justify-between">
                 <button
                   type="button"
                   disabled={settingsBusy}
                   onClick={() => void handleDeleteProject()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+                  className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   Delete Project
                 </button>
-                <div className="flex gap-2">
+                <div className="flex justify-end gap-2">
                   <button
                     type="button"
                     onClick={() => setSettingsOpen(false)}
-                    className="rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    className="whitespace-nowrap rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={settingsBusy}
-                    className="rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+                    className="whitespace-nowrap rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
                   >
                     {settingsBusy ? 'Saving...' : 'Save Changes'}
                   </button>
