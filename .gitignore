@@ -1,7 +1,45 @@
+# Dependencies
 node_modules/
+.pnp.*
+
+# Build & TypeScript outputs
 dist/
+build/
+*.tsbuildinfo
+
+# Test & coverage artifacts
 coverage/
+.vitest/
+.vitest-cache/
+playwright-report/
+test-results/
+
+# Vite caches
+.vite/
+.vite-temp/
+
+# Environment files & local secrets
 .env
-.env.local
+.env.*
+!.env.example
+*.local
+
+# Keys & certificates
+*.pem
+*.key
+*.crt
+
+# Logs
+logs/
 *.log
+npm-debug.log*
+
+# OS & editor files
 .DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
