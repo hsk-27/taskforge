@@ -57,10 +57,13 @@ taskforge/
 │   ├── Dockerfile               # Multi-stage build, non-root `node` runtime
 │   └── .dockerignore
 ├── frontend/                    # React 19, TypeScript (strict), Vite, React Router, Tailwind CSS v4
+│   ├── public/                  # Corporate vector logo & favicon SVGs
 │   ├── src/
 │   │   ├── context/             # AuthContext (in-memory access token + cookie restore)
 │   │   ├── lib/                 # Typed fetch wrapper (credentials: 'include', single-flight refresh)
-│   │   ├── components/          # Layout, StatusBadge, TaskModal, LogsDrawer, DagSimulatorView, MembersPanel
+│   │   ├── components/          # Layout, TaskBoard, ProjectSettingsModal, TaskModal, LogsDrawer, DagSimulatorView, MembersPanel
+│   │   │   ├── dag/             # dagGeometry, DagNodeCard, WorkerSimulatorPanel
+│   │   │   └── ui/              # BrandMark, ConfirmDialog, ErrorBoundary, StatusSegmentBar, ToastProvider, hooks
 │   │   ├── pages/               # LoginPage, RegisterPage, ProjectsPage, ProjectDetailPage
 │   │   └── tests/               # Vitest + Testing Library component tests
 │   ├── nginx.conf               # SPA fallback, gzip, security headers, /api & /health proxy
