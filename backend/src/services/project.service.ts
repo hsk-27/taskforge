@@ -91,12 +91,13 @@ export async function assertProjectAccess(
   options: { allowDeleting?: boolean } = {}
 ): Promise<{ project: ProjectDocument; role: Role }> {
   const oid = toObjectId(projectId, 'projectId');
+  const userOid = toObjectId(userId, 'userId');
   const project = await Project.findById(oid);
   if (!project) {
     throw new AppError(404, 'PROJECT_NOT_FOUND', 'Project not found');
   }
 
-  const member = project.members.find((m) => m.userId.toString() === userId);
+  const member = project.members.find((m) => m.userId.equals(userOid));
   if (!member) {
     throw new AppError(403, 'FORBIDDEN', 'You are not a member of this project');
   }
@@ -129,14 +130,21 @@ export async function listProjectsForUser(userId: string): Promise<ProjectSummar
   const countsMap = await getStatusCountsByProject(projects.map((p) => p._id));
 
   return projects.map((project) => {
-    const member = project.members.find((m) => m.userId.toString() === userId);
+    const member = project.members.find((m) => m.userId.equals(userOid));
+    if (!member) {
+      throw new AppError(
+        500,
+        'MEMBERSHIP_INVARIANT_VIOLATION',
+        `Matched project "${project._id.toString()}" is missing membership entry for user`
+      );
+    }
     return {
       id: project._id.toString(),
       name: project.name,
       description: project.description,
       ownerId: project.ownerId.toString(),
       memberCount: project.members.length,
-      currentUserRole: member?.role ?? 'MEMBER',
+      currentUserRole: member.role,
       statusCounts: countsMap.get(project._id.toString()) ?? emptyStatusCounts(),
       createdAt: project.createdAt,
       updatedAt: project.updatedAt,
@@ -327,11 +335,11 @@ export async function removeProjectMember(
   targetUserId: string
 ): Promise<ProjectDetailView> {
   const { project, role } = await assertProjectAccess(projectId, userId, ['ADMIN']);
-  if (project.ownerId.toString() === targetUserId) {
+  const targetOid = toObjectId(targetUserId, 'userId');
+  if (project.ownerId.equals(targetOid)) {
     throw new AppError(400, 'CANNOT_REMOVE_OWNER', 'The project owner cannot be removed');
   }
 
-  const targetOid = toObjectId(targetUserId, 'userId');
   const updated = await Project.findOneAndUpdate(
     { _id: project._id, deleting: { $ne: true }, 'members.userId': targetOid },
     { $pull: { members: { userId: targetOid } } },

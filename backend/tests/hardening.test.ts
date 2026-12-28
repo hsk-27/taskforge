@@ -635,6 +635,29 @@ describe('TaskForge Hardening & Regression Suite', () => {
       await request(v6App).get('/ping').set('X-Forwarded-For', '2001:db8:1:2::ffff').expect(429);
       await request(v6App).get('/ping').set('X-Forwarded-For', '2001:db8:1:3::1').expect(200);
     });
+
+    it('rejects removing project owner even when userId uses uppercase hex ObjectId', async () => {
+      const { projectId, adminToken } = await setupProject();
+      const meRes = await request(app)
+        .get('/api/auth/me')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(200);
+      const ownerId = meRes.body.user.id as string;
+      const upperOwnerId = ownerId.toUpperCase();
+
+      const res = await request(app)
+        .delete(`/api/projects/${projectId}/members/${upperOwnerId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(400);
+      expect(res.body.error.code).toBe('CANNOT_REMOVE_OWNER');
+
+      // Owner retains access and membership.
+      await request(app)
+        .get(`/api/projects/${projectId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(200);
+    });
+
     it('does not clear refresh cookie on REFRESH_TOKEN_REVOKED but clears invalid tokens', async () => {
       const regRes = await request(app)
         .post('/api/auth/register')
