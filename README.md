@@ -262,17 +262,27 @@ npm run dev           # Proxies /api and /health to http://localhost:4000
 
 ## Testing & Verification
 
+Run the single deterministic verification gate from the repository root (backend & frontend strict typechecks with unused-code checks, builds, all Vitest suites, contract tests, production secret/seed fail-closed checks, zero-`any`/`window.confirm` scan, and production bundle credential scan):
+
+```bash
+node scripts/verify.mjs
+```
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the concise system map and core invariants.
+
+Individual package commands:
+
 ```bash
 # Backend
 cd backend
 npm run typecheck     # tsc --noEmit (strict + noUncheckedIndexedAccess)
 npm run build         # tsc -p tsconfig.build.json
-npm test              # Vitest + Supertest (27 tests: integration + concurrency regressions)
+npm test              # Vitest + Supertest (integration, hardening & contract tests)
 
 # Frontend
 cd frontend
 npm run typecheck     # tsc --noEmit
-npm test              # Vitest + Testing Library (6 component tests)
+npm test              # Vitest + Testing Library (7 component tests)
 npm run build         # tsc --noEmit && vite build
 ```
 

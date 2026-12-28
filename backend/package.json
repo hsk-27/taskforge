@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "seed": "tsx src/seed.ts",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "verify": "tsc --noEmit --noUnusedLocals --noUnusedParameters && npm run build && npm test"
   },
   "engines": {
     "node": ">=24"
