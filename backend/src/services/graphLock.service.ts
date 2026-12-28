@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Types } from 'mongoose';
 import { Project } from '../models/project.model.js';
 import { AppError } from '../utils/errors.js';
+import { logger } from '../utils/logger.js';
 
 const LOCK_TTL_MS = 10_000;
 const LOCK_WAIT_TIMEOUT_MS = 5_000;
@@ -127,9 +128,23 @@ export async function withProjectGraphLock<T>(
         releaseUpdate.$inc = { graphVersion: 1 };
       }
       // Owner-token condition ensures a delayed process never releases a newer holder's lock.
-      await Project.updateOne({ _id: projectId, 'graphLock.token': token }, releaseUpdate).catch(
-        () => undefined
-      );
+      try {
+        const releaseResult = await Project.updateOne(
+          { _id: projectId, 'graphLock.token': token },
+          releaseUpdate
+        );
+        if (releaseResult.matchedCount === 0) {
+          logger.warn('graph_lock_release_missed', {
+            projectId: projectId.toString(),
+            bumpedGraphVersion: succeeded && bumpGraphVersion,
+          });
+        }
+      } catch (releaseErr: unknown) {
+        logger.warn('graph_lock_release_failed', {
+          projectId: projectId.toString(),
+          error: releaseErr,
+        });
+      }
     }
   }
 }
