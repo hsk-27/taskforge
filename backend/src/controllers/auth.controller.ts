@@ -8,7 +8,6 @@ import {
   setRefreshCookie,
 } from '../utils/cookies.js';
 import { AppError } from '../utils/errors.js';
-import { parseInput } from '../utils/validate.js';
 import { loginSchema, registerSchema } from '../validators/schemas.js';
 
 function readRefreshTokenCookie(req: Request): string | undefined {
@@ -18,14 +17,14 @@ function readRefreshTokenCookie(req: Request): string | undefined {
 }
 
 export async function register(req: Request, res: Response): Promise<void> {
-  const input = parseInput(registerSchema, req.body);
+  const input = registerSchema.parse(req.body);
   const result = await authService.registerUser(input);
   setRefreshCookie(res, result.refreshToken);
   res.status(201).json({ accessToken: result.accessToken, user: result.user });
 }
 
 export async function login(req: Request, res: Response): Promise<void> {
-  const input = parseInput(loginSchema, req.body);
+  const input = loginSchema.parse(req.body);
   const result = await authService.loginUser(input);
   setRefreshCookie(res, result.refreshToken);
   res.status(200).json({ accessToken: result.accessToken, user: result.user });
