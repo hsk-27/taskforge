@@ -451,7 +451,26 @@ export async function claimNextJob(
   return null;
 }
 
-function buildLeaseConflictError(task: TaskDocument, userId: string, now: Date): AppError {
+function assertWorkerIdMatches(
+  claimedWorkerId: string | null,
+  providedWorkerId: string | undefined
+): void {
+  const normalizedProvided = providedWorkerId ?? null;
+  if (claimedWorkerId !== normalizedProvided) {
+    throw new AppError(
+      409,
+      'LEASE_NOT_OWNED',
+      'Worker ID does not match the active lease holder'
+    );
+  }
+}
+
+function buildLeaseConflictError(
+  task: TaskDocument,
+  userId: string,
+  now: Date,
+  expectedAttempts?: number
+): AppError {
   if (task.status !== 'RUNNING') {
     return new AppError(
       409,
@@ -464,6 +483,13 @@ function buildLeaseConflictError(task: TaskDocument, userId: string, now: Date):
   }
   if (!task.claimedBy || task.claimedBy.toString() !== userId) {
     return new AppError(409, 'LEASE_NOT_OWNED', 'Another user holds the active lease for this task');
+  }
+  if (expectedAttempts !== undefined && task.attempts !== expectedAttempts) {
+    return new AppError(
+      409,
+      'LEASE_NOT_OWNED',
+      'Task was reclaimed with a newer attempt; stale worker cannot finalize it'
+    );
   }
   return new AppError(
     409,
@@ -485,6 +511,11 @@ export async function completeTask(
   await assertProjectAccess(existing.projectId.toString(), userId, ['ADMIN', 'WORKER']);
 
   const now = new Date();
+  if (existing.status !== 'RUNNING' || !existing.leaseExpiresAt || existing.leaseExpiresAt < now || !existing.claimedBy || existing.claimedBy.toString() !== userId) {
+    throw buildLeaseConflictError(existing, userId, now);
+  }
+  assertWorkerIdMatches(existing.workerId, input.workerId);
+
   const userOid = toObjectId(userId, 'userId');
   const filter: Record<string, unknown> = {
     _id: existing._id,
@@ -493,8 +524,8 @@ export async function completeTask(
     leaseExpiresAt: { $gte: now },
     // Guard against a stale worker completing a newer claim attempt.
     attempts: existing.attempts,
+    workerId: existing.workerId,
   };
-  filter.workerId = existing.workerId !== null ? (input.workerId ?? '__MISSING_WORKER_ID__') : null;
 
   const completed = await Task.findOneAndUpdate(
     filter,
@@ -504,25 +535,17 @@ export async function completeTask(
         leaseExpiresAt: null,
         needsUnlock: true,
       },
-      $push: {
-        executionLogs: {
-          $each: [
-            {
-              timestamp: now,
-              level: 'INFO',
-              message: input.message ?? 'Task completed successfully',
-            },
-          ],
-          $slice: -MAX_EXECUTION_LOGS,
-        },
-      },
+      $push: buildExecutionLogPush('INFO', input.message ?? 'Task completed successfully', now),
     },
     { returnDocument: 'after' }
   );
 
   if (!completed) {
-    const latest = (await Task.findById(existing._id)) ?? existing;
-    throw buildLeaseConflictError(latest, userId, now);
+    const latest = await Task.findById(existing._id).exec();
+    if (!latest) {
+      throw new AppError(404, 'TASK_NOT_FOUND', 'Task not found');
+    }
+    throw buildLeaseConflictError(latest, userId, now, existing.attempts);
   }
 
   const unlockedDocs = await reconcileProjectReadiness(completed.projectId);
@@ -537,71 +560,99 @@ export async function failTask(
   userId: string,
   input: { message?: string; workerId?: string }
 ): Promise<{ task: TaskView; requeued: boolean }> {
-  const existing = await Task.findById(toObjectId(taskId, 'taskId'));
-  if (!existing) {
+  const taskOid = toObjectId(taskId, 'taskId');
+  const initial = await Task.findById(taskOid);
+  if (!initial) {
     throw new AppError(404, 'TASK_NOT_FOUND', 'Task not found');
   }
+  let existing = initial;
 
   await assertProjectAccess(existing.projectId.toString(), userId, ['ADMIN', 'WORKER']);
 
-  const now = new Date();
+  const initialNow = new Date();
+  if (
+    existing.status !== 'RUNNING' ||
+    !existing.leaseExpiresAt ||
+    existing.leaseExpiresAt < initialNow ||
+    !existing.claimedBy ||
+    existing.claimedBy.toString() !== userId
+  ) {
+    throw buildLeaseConflictError(existing, userId, initialNow);
+  }
+  assertWorkerIdMatches(existing.workerId, input.workerId);
+
   const userOid = toObjectId(userId, 'userId');
-  const shouldRetry = existing.attempts < existing.maxAttempts;
-  const nextStatus: TaskStatus = shouldRetry ? 'READY' : 'FAILED';
 
-  const filter: Record<string, unknown> = {
-    _id: existing._id,
-    status: 'RUNNING',
-    claimedBy: userOid,
-    leaseExpiresAt: { $gte: now },
-    attempts: existing.attempts,
-  };
-  filter.workerId = existing.workerId !== null ? (input.workerId ?? '__MISSING_WORKER_ID__') : null;
+  // Re-evaluate once if `maxAttempts` changed concurrently so we never re-queue past the limit.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const now = new Date();
+    const shouldRetry = existing.attempts < existing.maxAttempts;
+    const nextStatus: TaskStatus = shouldRetry ? 'READY' : 'FAILED';
 
-  const reason = input.message ?? 'Task execution failed';
-  const logMessage = shouldRetry
-    ? `${reason} — re-queued to READY (attempt ${existing.attempts}/${existing.maxAttempts})`
-    : `${reason} — max attempts reached (${existing.attempts}/${existing.maxAttempts}); marked FAILED`;
+    const filter: Record<string, unknown> = {
+      _id: existing._id,
+      status: 'RUNNING',
+      claimedBy: userOid,
+      leaseExpiresAt: { $gte: now },
+      attempts: existing.attempts,
+      maxAttempts: existing.maxAttempts,
+      workerId: existing.workerId,
+    };
 
-  const updated = await Task.findOneAndUpdate(
-    filter,
-    {
-      $set: shouldRetry
-        ? {
-            status: nextStatus,
-            claimedBy: null,
-            workerId: null,
-            leaseExpiresAt: null,
-          }
-        : {
-            status: nextStatus,
-            leaseExpiresAt: null,
-          },
-      $push: {
-        executionLogs: {
-          $each: [
-            {
-              timestamp: now,
-              level: shouldRetry ? 'WARN' : 'ERROR',
-              message: logMessage,
-            },
-          ],
-          $slice: -MAX_EXECUTION_LOGS,
-        },
+    const reason = input.message ?? 'Task execution failed';
+    const logMessage = shouldRetry
+      ? `${reason} — re-queued to READY (attempt ${existing.attempts}/${existing.maxAttempts})`
+      : `${reason} — max attempts reached (${existing.attempts}/${existing.maxAttempts}); marked FAILED`;
+    const nextFields = shouldRetry
+      ? { status: nextStatus, claimedBy: null, workerId: null, leaseExpiresAt: null }
+      : { status: nextStatus, leaseExpiresAt: null };
+
+    const updated = await Task.findOneAndUpdate(
+      filter,
+      {
+        $set: nextFields,
+        $push: buildExecutionLogPush(shouldRetry ? 'WARN' : 'ERROR', logMessage, now),
       },
-    },
-    { returnDocument: 'after' }
-  );
+      { returnDocument: 'after' }
+    );
 
-  if (!updated) {
-    const latest = (await Task.findById(existing._id)) ?? existing;
-    throw buildLeaseConflictError(latest, userId, now);
+    if (updated) {
+      return {
+        task: toTaskView(updated),
+        requeued: shouldRetry,
+      };
+    }
+
+    const latest = await Task.findById(existing._id).exec();
+    if (!latest) {
+      throw new AppError(404, 'TASK_NOT_FOUND', 'Task not found');
+    }
+
+    const onlyMaxAttemptsChanged =
+      latest.status === 'RUNNING' &&
+      latest.claimedBy?.toString() === userId &&
+      latest.leaseExpiresAt !== null &&
+      latest.leaseExpiresAt >= now &&
+      latest.attempts === existing.attempts &&
+      latest.workerId === existing.workerId &&
+      latest.maxAttempts !== existing.maxAttempts;
+
+    if (onlyMaxAttemptsChanged) {
+      if (attempt === 0) {
+        existing = latest;
+        continue;
+      }
+      break;
+    }
+
+    throw buildLeaseConflictError(latest, userId, now, existing.attempts);
   }
 
-  return {
-    task: toTaskView(updated),
-    requeued: shouldRetry,
-  };
+  throw new AppError(
+    409,
+    'TASK_STATE_CHANGED',
+    'Task retry limit changed concurrently; please retry'
+  );
 }
 
 export async function retryFailedTask(taskId: string, userId: string): Promise<TaskView> {

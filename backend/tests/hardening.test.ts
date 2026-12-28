@@ -3,7 +3,7 @@ import jwt from 'jsonwebtoken';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import mongoose from 'mongoose';
 import request from 'supertest';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Express } from 'express';
 import { createApp } from '../src/app.js';
 import { connectDatabase, disconnectDatabase } from '../src/config/db.js';
@@ -22,6 +22,7 @@ import {
 } from '../src/services/dag.service.js';
 import { REFRESH_COOKIE_NAME } from '../src/utils/cookies.js';
 import { assertSafeSeedEnvironment } from '../src/utils/seedGuard.js';
+import * as taskService from '../src/services/task.service.js';
 
 function getCookiePair(setCookieHeader: string | string[] | undefined): string {
   const list = Array.isArray(setCookieHeader)
@@ -663,6 +664,123 @@ describe('TaskForge Hardening & Regression Suite', () => {
       expect(clearedCookies.some((c) => c.startsWith('taskforge_refresh=;') && c.includes('Expires='))).toBe(true);
     });
 
+    it('rejects missing-worker sentinel collision, null-to-named mismatch, and deleted task completion', async () => {
+      const { projectId, adminToken } = await setupProject();
+      const meRes = await request(app)
+        .get('/api/auth/me')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(200);
+      const userId = meRes.body.user.id as string;
+
+      // Sentinel collision: claimed with literal '__MISSING_WORKER_ID__', completed with omitted workerId.
+      const sentinelTaskId = (
+        await request(app)
+          .post(`/api/projects/${projectId}/tasks`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ title: 'Sentinel Job' })
+          .expect(201)
+      ).body.task.id as string;
+      await request(app)
+        .post(`/api/projects/${projectId}/jobs/claim`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ workerId: '__MISSING_WORKER_ID__' })
+        .expect(200);
+
+      const sentinelErr = await request(app)
+        .post(`/api/tasks/${sentinelTaskId}/complete`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({})
+        .expect(409);
+      expect(sentinelErr.body.error.code).toBe('LEASE_NOT_OWNED');
+
+      // Complete legitimately so next claim grabs the next job.
+      await request(app)
+        .post(`/api/tasks/${sentinelTaskId}/complete`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ workerId: '__MISSING_WORKER_ID__' })
+        .expect(200);
+
+      // Claimed without workerId (null); impostor passing workerId must be rejected.
+      const nullWorkerTaskId = (
+        await request(app)
+          .post(`/api/projects/${projectId}/tasks`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ title: 'Null Worker Job' })
+          .expect(201)
+      ).body.task.id as string;
+      await request(app)
+        .post(`/api/projects/${projectId}/jobs/claim`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({})
+        .expect(200);
+
+      const mismatchErr = await request(app)
+        .post(`/api/tasks/${nullWorkerTaskId}/complete`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ workerId: 'impostor-worker' })
+        .expect(409);
+      expect(mismatchErr.body.error.code).toBe('LEASE_NOT_OWNED');
+
+      // Deleting the task between initial read and atomic update must return 404, not 409.
+      const originalFindOneAndUpdate = Task.findOneAndUpdate.bind(Task);
+      const deleteSpy = vi.spyOn(Task, 'findOneAndUpdate').mockImplementationOnce(
+        ((...args: Parameters<typeof originalFindOneAndUpdate>) => {
+          const thenable = (async () => {
+            await Task.deleteOne({ _id: nullWorkerTaskId });
+            return originalFindOneAndUpdate(...args);
+          })();
+          return thenable;
+        }) as unknown as typeof Task.findOneAndUpdate
+      );
+      try {
+        await expect(
+          taskService.completeTask(nullWorkerTaskId, userId, { message: 'race delete' })
+        ).rejects.toMatchObject({ statusCode: 404, code: 'TASK_NOT_FOUND' });
+      } finally {
+        deleteSpy.mockRestore();
+      }
+    });
+
+    it('returns 409 TASK_STATE_CHANGED when maxAttempts changes twice during failTask', async () => {
+      const { projectId, adminToken } = await setupProject();
+      const taskId = (
+        await request(app)
+          .post(`/api/projects/${projectId}/tasks`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ title: 'Thrashing MaxAttempts', maxAttempts: 4 })
+          .expect(201)
+      ).body.task.id as string;
+
+      const claimRes = await request(app)
+        .post(`/api/projects/${projectId}/jobs/claim`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ workerId: 'w-thrash' })
+        .expect(200);
+      const claimerId = claimRes.body.task.claimedBy as string;
+
+      const originalFindOneAndUpdate = Task.findOneAndUpdate.bind(Task);
+      let callCount = 0;
+      const spy = vi.spyOn(Task, 'findOneAndUpdate').mockImplementation(
+        ((...args: Parameters<typeof originalFindOneAndUpdate>) => {
+          callCount += 1;
+          const nextMax = callCount === 1 ? 3 : 2;
+          const thenable = (async () => {
+            await Task.updateOne({ _id: taskId }, { $set: { maxAttempts: nextMax } });
+            return originalFindOneAndUpdate(...args);
+          })();
+          return thenable;
+        }) as unknown as typeof Task.findOneAndUpdate
+      );
+
+      try {
+        await expect(
+          taskService.failTask(taskId, claimerId, { workerId: 'w-thrash', message: 'boom' })
+        ).rejects.toMatchObject({ statusCode: 409, code: 'TASK_STATE_CHANGED' });
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
     it('returns identical 401 INVALID_CREDENTIALS for unknown email login attempts', async () => {
       const res = await request(app)
         .post('/api/auth/login')
@@ -671,6 +789,53 @@ describe('TaskForge Hardening & Regression Suite', () => {
       expect(res.body.error.code).toBe('INVALID_CREDENTIALS');
       expect(res.body.error.message).toBe('Invalid email or password');
     });
+
+    it('never re-queues a task past maxAttempts when maxAttempts shrinks during failTask', async () => {
+      const { projectId, adminToken } = await setupProject();
+      const taskId = (
+        await request(app)
+          .post(`/api/projects/${projectId}/tasks`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ title: 'Shrinking Limit Job', maxAttempts: 3 })
+          .expect(201)
+      ).body.task.id as string;
+
+      const claimRes = await request(app)
+        .post(`/api/projects/${projectId}/jobs/claim`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ workerId: 'w-limit' })
+        .expect(200);
+      const claimerId = claimRes.body.task.claimedBy as string;
+
+      // Simulate a concurrent PATCH lowering maxAttempts between failTask's read and atomic update.
+      const originalFindOneAndUpdate = Task.findOneAndUpdate.bind(Task);
+      const spy = vi.spyOn(Task, 'findOneAndUpdate').mockImplementationOnce(
+        ((...args: Parameters<typeof originalFindOneAndUpdate>) => {
+          const thenable = (async () => {
+            await Task.updateOne({ _id: taskId }, { $set: { maxAttempts: 1 } });
+            return originalFindOneAndUpdate(...args);
+          })();
+          return thenable;
+        }) as unknown as typeof Task.findOneAndUpdate
+      );
+
+      try {
+        const result = await taskService.failTask(taskId, claimerId, {
+          workerId: 'w-limit',
+          message: 'boom',
+        });
+        expect(result.requeued).toBe(false);
+        expect(result.task.status).toBe('FAILED');
+      } finally {
+        spy.mockRestore();
+      }
+
+      const persisted = await Task.findById(taskId).lean();
+      expect(persisted?.status).toBe('FAILED');
+      expect(persisted?.attempts).toBe(1);
+      expect(persisted?.maxAttempts).toBe(1);
+    });
+
   });
 
   describe('P1 — Graph limits & iterative DFS safety', () => {
