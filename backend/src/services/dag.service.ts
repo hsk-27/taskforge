@@ -41,6 +41,23 @@ export const MAX_TASKS_PER_PROJECT = 500;
 export const MAX_DEPS_PER_TASK = 50;
 export const MAX_GRAPH_DEPTH = 200;
 
+/**
+ * Shared MongoDB $push snippet that appends one execution log entry
+ * while keeping the array capped at the latest MAX_EXECUTION_LOGS entries.
+ */
+export function buildExecutionLogPush(
+  level: 'INFO' | 'WARN' | 'ERROR',
+  message: string,
+  timestamp: Date = new Date()
+) {
+  return {
+    executionLogs: {
+      $each: [{ timestamp, level, message }],
+      $slice: -MAX_EXECUTION_LOGS,
+    },
+  };
+}
+
 const UNVISITED = 0;
 const VISITING = 1;
 const VISITED = 2;
@@ -340,18 +357,11 @@ export async function reconcileProjectReadiness(projectId: Types.ObjectId): Prom
         { _id: candidate._id, projectId, status: 'PENDING' },
         {
           $set: { status: 'READY' },
-          $push: {
-            executionLogs: {
-              $each: [
-                {
-                  timestamp: now,
-                  level: 'INFO',
-                  message: 'All prerequisite tasks completed; transitioned to READY',
-                },
-              ],
-              $slice: -MAX_EXECUTION_LOGS,
-            },
-          },
+          $push: buildExecutionLogPush(
+            'INFO',
+            'All prerequisite tasks completed; transitioned to READY',
+            now
+          ),
         },
         { returnDocument: 'after' }
       );

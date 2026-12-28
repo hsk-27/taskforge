@@ -10,7 +10,7 @@ import { toObjectId } from '../utils/objectId.js';
 import {
   areDependenciesCompleted,
   buildDagView,
-  MAX_EXECUTION_LOGS,
+  buildExecutionLogPush,
   MAX_TASKS_PER_PROJECT,
   reconcileProjectReadiness,
   validateDependencies,
@@ -258,18 +258,10 @@ export async function updateTask(
             : 'PENDING';
           if (nextStatus !== task.status) {
             setFields.status = nextStatus;
-            update.$push = {
-              executionLogs: {
-                $each: [
-                  {
-                    timestamp: new Date(),
-                    level: 'INFO',
-                    message: `Dependencies updated; status changed to ${nextStatus}`,
-                  },
-                ],
-                $slice: -MAX_EXECUTION_LOGS,
-              },
-            };
+            update.$push = buildExecutionLogPush(
+              'INFO',
+              `Dependencies updated; status changed to ${nextStatus}`
+            );
           }
         }
       }
@@ -392,18 +384,11 @@ async function atomicClaimOnce(
         leaseExpiresAt,
       },
       $inc: { attempts: 1 },
-      $push: {
-        executionLogs: {
-          $each: [
-            {
-              timestamp: now,
-              level: 'INFO',
-              message: `Claimed by ${workerLabel} (lease expires at ${leaseExpiresAt.toISOString()})`,
-            },
-          ],
-          $slice: -MAX_EXECUTION_LOGS,
-        },
-      },
+      $push: buildExecutionLogPush(
+        'INFO',
+        `Claimed by ${workerLabel} (lease expires at ${leaseExpiresAt.toISOString()})`,
+        now
+      ),
     },
     {
       sort: { priority: -1, createdAt: 1 },
@@ -687,18 +672,10 @@ export async function retryFailedTask(taskId: string, userId: string): Promise<T
           leaseExpiresAt: null,
           needsUnlock: false,
         },
-        $push: {
-          executionLogs: {
-            $each: [
-              {
-                timestamp: new Date(),
-                level: 'INFO',
-                message: `Manually reset from FAILED to ${nextStatus} with attempts reset to 0`,
-              },
-            ],
-            $slice: -MAX_EXECUTION_LOGS,
-          },
-        },
+        $push: buildExecutionLogPush(
+          'INFO',
+          `Manually reset from FAILED to ${nextStatus} with attempts reset to 0`
+        ),
       },
       { returnDocument: 'after' }
     );
@@ -735,18 +712,11 @@ export async function recoverExpiredLeases(
         status: 'FAILED',
         leaseExpiresAt: null,
       },
-      $push: {
-        executionLogs: {
-          $each: [
-            {
-              timestamp: now,
-              level: 'ERROR',
-              message: 'Lease expired with no remaining attempts; marked FAILED by recovery sweep',
-            },
-          ],
-          $slice: -MAX_EXECUTION_LOGS,
-        },
-      },
+      $push: buildExecutionLogPush(
+        'ERROR',
+        'Lease expired with no remaining attempts; marked FAILED by recovery sweep',
+        now
+      ),
     }
   );
 
