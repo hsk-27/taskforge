@@ -504,6 +504,22 @@ describe('TaskForge Hardening & Regression Suite', () => {
         .set('Sec-Fetch-Site', 'cross-site')
         .expect(403);
       expect(crossSite.body.error.code).toBe('CSRF_ORIGIN_REJECTED');
+
+      const badReferer = await request(app)
+        .post('/api/auth/refresh')
+        .set('Cookie', adminCookie)
+        .set('Referer', 'https://evil.example.com/phish')
+        .expect(403);
+      expect(badReferer.body.error.code).toBe('CSRF_ORIGIN_REJECTED');
+      expect(badReferer.body.error.message).toBe('Request referer origin is not permitted');
+
+      const malformedReferer = await request(app)
+        .post('/api/auth/refresh')
+        .set('Cookie', adminCookie)
+        .set('Referer', 'not-a-valid-url')
+        .expect(403);
+      expect(malformedReferer.body.error.code).toBe('CSRF_ORIGIN_REJECTED');
+      expect(malformedReferer.body.error.message).toBe('Malformed referer header');
     });
 
     it('prevents stale workers from completing after expiry or reclaim and caps logs at 200', async () => {

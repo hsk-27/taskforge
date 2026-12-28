@@ -34,13 +34,14 @@ export function verifyCookieOrigin(req: Request, _res: Response, next: NextFunct
 
   const refererHeader = req.headers.referer;
   if (typeof refererHeader === 'string' && refererHeader.length > 0) {
+    let refererOrigin: string;
     try {
-      const refererOrigin = new URL(refererHeader).origin.replace(/\/+$/, '');
-      if (!allowedOrigins.has(refererOrigin)) {
-        throw new AppError(403, 'CSRF_ORIGIN_REJECTED', 'Request referer origin is not permitted');
-      }
+      refererOrigin = new URL(refererHeader).origin.replace(/\/+$/, '');
     } catch {
       throw new AppError(403, 'CSRF_ORIGIN_REJECTED', 'Malformed referer header');
+    }
+    if (!allowedOrigins.has(refererOrigin)) {
+      throw new AppError(403, 'CSRF_ORIGIN_REJECTED', 'Request referer origin is not permitted');
     }
   }
 
