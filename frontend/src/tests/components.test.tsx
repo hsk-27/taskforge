@@ -6,8 +6,21 @@ import { LogsDrawer } from '../components/LogsDrawer';
 import { MembersPanel } from '../components/MembersPanel';
 import { ProtectedRoute } from '../components/ProtectedRoute';
 import { TaskModal } from '../components/TaskModal';
+import { DagNodeCard } from '../components/dag/DagNodeCard';
+import { WorkerSimulatorPanel } from '../components/dag/WorkerSimulatorPanel';
+import { ErrorBoundary } from '../components/ui/ErrorBoundary';
+import { ToastProvider } from '../components/ui/ToastProvider';
 import { AuthProvider } from '../context/AuthContext';
-import { ApiError } from '../lib/api';
+import {
+  ApiError,
+  apiRequest,
+  bumpSessionEpoch,
+  clearAccessToken,
+  getAccessToken,
+  refreshSession,
+  setAccessToken,
+  setUnauthorizedHandler,
+} from '../lib/api';
 import { LoginPage } from '../pages/LoginPage';
 import { ProjectsPage } from '../pages/ProjectsPage';
 import { RegisterPage } from '../pages/RegisterPage';
@@ -305,5 +318,116 @@ describe('TaskForge Frontend Components', () => {
     );
     expect(screen.queryByRole('button', { name: /save member/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /remove/i })).not.toBeInTheDocument();
+  });
+
+  it('catches unexpected render errors in ErrorBoundary and offers recovery controls', () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    function CrashComponent(): never {
+      throw new Error('Simulated render crash');
+    }
+
+    render(
+      <ErrorBoundary>
+        <CrashComponent />
+      </ErrorBoundary>
+    );
+
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    expect(screen.getByText('Something went wrong')).toBeInTheDocument();
+    expect(screen.queryByText(/Simulated render crash/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /reload page/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /go to projects/i })).toBeInTheDocument();
+    consoleErrorSpy.mockRestore();
+  });
+
+  it('reports errors instead of fake 204 when all concurrent race requests fail', async () => {
+    const user = userEvent.setup();
+    const onRefresh = vi.fn().mockResolvedValue(undefined);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      jsonResponse({ error: { code: 'SERVER_ERROR', message: 'Backend unavailable' } }, 500)
+    );
+
+    render(
+      <ToastProvider>
+        <WorkerSimulatorPanel
+          projectId="p-1"
+          runningNodes={[]}
+          currentUserRole="WORKER"
+          onRefresh={onRefresh}
+        />
+      </ToastProvider>
+    );
+
+    await user.click(screen.getByRole('button', { name: /3× concurrent race/i }));
+    expect(await screen.findByText(/3-way race failed \(3 errors, 0 empty\)/i)).toBeInTheDocument();
+    expect(screen.queryByText(/queue empty/i)).not.toBeInTheDocument();
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps session on transient refresh error and discards stale refresh after logout epoch bump', async () => {
+    const onUnauthorized = vi.fn();
+    setUnauthorizedHandler(onUnauthorized);
+    setAccessToken('expired-token');
+
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        jsonResponse({ error: { code: 'UNAUTHORIZED', message: 'Token expired' } }, 401)
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ error: { code: 'SERVICE_UNAVAILABLE', message: 'Temporary outage' } }, 503)
+      );
+
+    await expect(apiRequest('/api/projects')).rejects.toMatchObject({
+      status: 503,
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect(getAccessToken()).toBe('expired-token');
+
+    // Simulate logout bumping session epoch while an in-flight refresh resolves with a token.
+    clearAccessToken();
+    let resolveRefresh: ((value: Response) => void) | undefined;
+    vi.spyOn(globalThis, 'fetch').mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveRefresh = resolve;
+        })
+    );
+    const pending = refreshSession();
+    bumpSessionEpoch();
+    resolveRefresh?.(jsonResponse({ accessToken: 'stale-token', user: DEMO_USER }, 200));
+    await expect(pending).resolves.toBeNull();
+    expect(getAccessToken()).toBeNull();
+    setUnauthorizedHandler(null);
+  });
+
+  it('preserves visible keyboard focus styling on DagNodeCard', () => {
+    const topoIndexById = new Map([['t-1', 1]]);
+    render(
+      <DagNodeCard
+        node={{
+          id: 't-1',
+          title: 'Build Image',
+          description: '',
+          status: 'READY',
+          priority: 8,
+          layer: 0,
+          dependsOn: [],
+          attempts: 0,
+          maxAttempts: 3,
+          claimedBy: null,
+          workerId: null,
+          leaseExpiresAt: null,
+        }}
+        relation="none"
+        topoIndexById={topoIndexById}
+        onSelect={vi.fn()}
+        onViewLogs={vi.fn()}
+      />
+    );
+
+    const selectButton = screen.getByRole('button', { name: /build image/i, pressed: false });
+    expect(selectButton.className).not.toContain('focus:outline-none');
+    expect(selectButton.className).toContain('focus-visible:outline-2');
   });
 });
