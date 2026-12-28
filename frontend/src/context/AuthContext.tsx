@@ -1,8 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import {
   apiRequest,
+  bumpSessionEpoch,
   clearAccessToken,
   getAccessToken,
+  getSessionEpoch,
   refreshSession,
   setAccessToken,
   setUnauthorizedHandler,
@@ -25,23 +27,38 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 const AUTH_CHANNEL_NAME = 'taskforge-auth';
 
+function openAuthChannel(): BroadcastChannel | null {
+  if (typeof BroadcastChannel === 'undefined') {
+    return null;
+  }
+  try {
+    return new BroadcastChannel(AUTH_CHANNEL_NAME);
+  } catch {
+    return null;
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    setUnauthorizedHandler(() => setUser(null));
+    setUnauthorizedHandler(() => {
+      bumpSessionEpoch();
+      setUser(null);
+    });
     return () => setUnauthorizedHandler(null);
   }, []);
 
   // Propagate sign-outs across open tabs.
   useEffect(() => {
-    if (typeof BroadcastChannel === 'undefined') {
+    const channel = openAuthChannel();
+    if (!channel) {
       return;
     }
-    const channel = new BroadcastChannel(AUTH_CHANNEL_NAME);
     channel.onmessage = (event: MessageEvent<unknown>) => {
       if (event.data === 'logout') {
+        bumpSessionEpoch();
         clearAccessToken();
         setUser(null);
       }
@@ -52,9 +69,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Restore session on reload via the HttpOnly refresh cookie (no localStorage tokens).
   useEffect(() => {
     let cancelled = false;
+    const epoch = getSessionEpoch();
     refreshSession()
       .then((session) => {
-        if (cancelled) {
+        if (cancelled || epoch !== getSessionEpoch()) {
           return;
         }
         if (session) {
@@ -76,24 +94,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const login = useCallback(async (email: string, password: string) => {
+    const epoch = bumpSessionEpoch();
     const res = await apiRequest<AuthResponse>('/api/auth/login', {
       method: 'POST',
       body: { email, password },
       auth: false,
       retryOn401: false,
     });
+    if (epoch !== getSessionEpoch()) {
+      return;
+    }
     setAccessToken(res.accessToken);
     setUser(res.user);
   }, []);
 
   const register = useCallback(
     async (input: { name: string; email: string; password: string; role: 'MEMBER' | 'WORKER' }) => {
+      const epoch = bumpSessionEpoch();
       const res = await apiRequest<AuthResponse>('/api/auth/register', {
         method: 'POST',
         body: input,
         auth: false,
         retryOn401: false,
       });
+      if (epoch !== getSessionEpoch()) {
+        return;
+      }
       setAccessToken(res.accessToken);
       setUser(res.user);
     },
@@ -101,10 +127,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const logout = useCallback(async () => {
+    bumpSessionEpoch();
     try {
       if (getAccessToken()) {
         await apiRequest<void>('/api/auth/logout', {
           method: 'POST',
+          keepalive: true,
         });
       }
     } catch {
@@ -112,8 +140,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
       clearAccessToken();
       setUser(null);
-      if (typeof BroadcastChannel !== 'undefined') {
-        const channel = new BroadcastChannel(AUTH_CHANNEL_NAME);
+      const channel = openAuthChannel();
+      if (channel) {
         channel.postMessage('logout');
         channel.close();
       }

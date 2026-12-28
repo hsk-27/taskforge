@@ -31,14 +31,29 @@ export async function login(req: Request, res: Response): Promise<void> {
   res.status(200).json({ accessToken: result.accessToken, user: result.user });
 }
 
+const PERMANENT_REFRESH_ERROR_CODES = new Set([
+  'INVALID_REFRESH_TOKEN',
+  'REFRESH_TOKEN_EXPIRED',
+  'INVALID_TOKEN',
+]);
+
 export async function refresh(req: Request, res: Response): Promise<void> {
   const refreshToken = readRefreshTokenCookie(req);
   if (!refreshToken) {
     throw new AppError(401, 'REFRESH_TOKEN_MISSING', 'Refresh token cookie is required');
   }
-  const result = await authService.refreshTokens(refreshToken);
-  setRefreshCookie(res, result.refreshToken);
-  res.status(200).json({ accessToken: result.accessToken, user: result.user });
+  try {
+    const result = await authService.refreshTokens(refreshToken);
+    setRefreshCookie(res, result.refreshToken);
+    res.status(200).json({ accessToken: result.accessToken, user: result.user });
+  } catch (err) {
+    // Only clear definitively invalid/expired cookies; clearing on REFRESH_TOKEN_REVOKED
+    // could overwrite a freshly rotated cookie set by a concurrent tab.
+    if (err instanceof AppError && PERMANENT_REFRESH_ERROR_CODES.has(err.code)) {
+      clearRefreshCookie(res);
+    }
+    throw err;
+  }
 }
 
 export async function logout(req: Request, res: Response): Promise<void> {

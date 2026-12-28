@@ -4,9 +4,16 @@ const BASE_URL = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').re
 
 // Keep the short-lived access token in memory only; refresh tokens live in HttpOnly cookies.
 let accessTokenMemory: string | null = null;
-let inFlightRefresh: Promise<AuthResponse | null> | null = null;
+let sessionEpoch = 0;
+let inFlightRefresh: Promise<RefreshResult> | null = null;
 let onUnauthorizedCallback: (() => void) | null = null;
 let serverClockOffsetMs = 0;
+
+type RefreshResult =
+  | { status: 'ok'; data: AuthResponse }
+  | { status: 'unauthorized' }
+  | { status: 'stale' }
+  | { status: 'transient'; error: ApiError };
 
 export class ApiError extends Error {
   public readonly status: number;
@@ -34,6 +41,15 @@ export function clearAccessToken(): void {
   accessTokenMemory = null;
 }
 
+export function getSessionEpoch(): number {
+  return sessionEpoch;
+}
+
+export function bumpSessionEpoch(): number {
+  sessionEpoch += 1;
+  return sessionEpoch;
+}
+
 /**
  * Returns the current timestamp aligned with the API server's HTTP Date header
  * so lease countdowns stay accurate even when container/VM clocks drift slightly.
@@ -57,33 +73,62 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
   onUnauthorizedCallback = handler;
 }
 
-/**
- * Calls POST /api/auth/refresh using the HttpOnly refresh cookie.
- * Deduplicates simultaneous refresh attempts within the current tab.
- */
-export async function refreshSession(): Promise<AuthResponse | null> {
+async function runWithRefreshLock(task: () => Promise<RefreshResult>): Promise<RefreshResult> {
+  if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
+    // Serialize refreshes across open browser tabs so two tabs do not rotate the same cookie twice.
+    return await navigator.locks.request('taskforge-auth-refresh', task);
+  }
+  return await task();
+}
+
+async function refreshSessionInternal(): Promise<RefreshResult> {
   if (!inFlightRefresh) {
-    inFlightRefresh = (async () => {
+    const startEpoch = sessionEpoch;
+    inFlightRefresh = runWithRefreshLock(async (): Promise<RefreshResult> => {
       try {
         const res = await fetch(`${BASE_URL}/api/auth/refresh`, {
           method: 'POST',
           credentials: 'include',
         });
         syncServerClock(res);
+        if (sessionEpoch !== startEpoch) {
+          return { status: 'stale' };
+        }
+        if (res.status === 401) {
+          return { status: 'unauthorized' };
+        }
         if (!res.ok) {
-          return null;
+          return { status: 'transient', error: await parseErrorResponse(res) };
         }
         const data = (await res.json()) as AuthResponse;
+        if (sessionEpoch !== startEpoch) {
+          return { status: 'stale' };
+        }
         setAccessToken(data.accessToken);
-        return data;
-      } catch {
-        return null;
+        return { status: 'ok', data };
+      } catch (err) {
+        if (import.meta.env.DEV) {
+          console.warn('Session refresh request failed:', err);
+        }
+        return {
+          status: 'transient',
+          error: new ApiError(0, 'NETWORK_ERROR', 'Unable to reach server to refresh session'),
+        };
       }
-    })().finally(() => {
+    }).finally(() => {
       inFlightRefresh = null;
     });
   }
   return inFlightRefresh;
+}
+
+/**
+ * Calls POST /api/auth/refresh using the HttpOnly refresh cookie.
+ * Deduplicates simultaneous refresh attempts within the current tab and across tabs when supported.
+ */
+export async function refreshSession(): Promise<AuthResponse | null> {
+  const result = await refreshSessionInternal();
+  return result.status === 'ok' ? result.data : null;
 }
 
 async function parseErrorResponse(res: Response): Promise<ApiError> {
@@ -103,13 +148,14 @@ interface RequestOptions {
   body?: unknown;
   auth?: boolean;
   retryOn401?: boolean;
+  keepalive?: boolean;
 }
 
 async function executeRequest<T>(
   path: string,
   options: RequestOptions = {}
 ): Promise<{ status: number; data: T | null }> {
-  const { method = 'GET', body, auth = true, retryOn401 = true } = options;
+  const { method = 'GET', body, auth = true, retryOn401 = true, keepalive = false } = options;
 
   const headers: Record<string, string> = {};
   if (body !== undefined) {
@@ -123,17 +169,24 @@ async function executeRequest<T>(
     method,
     headers,
     credentials: 'include',
+    keepalive,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   syncServerClock(res);
 
   if (res.status === 401 && auth && retryOn401) {
-    const refreshed = await refreshSession();
-    if (refreshed) {
+    const epochBeforeRefresh = sessionEpoch;
+    const refreshResult = await refreshSessionInternal();
+    if (refreshResult.status === 'ok') {
       return executeRequest<T>(path, { ...options, retryOn401: false });
     }
-    clearAccessToken();
-    onUnauthorizedCallback?.();
+    if (refreshResult.status === 'transient') {
+      throw refreshResult.error;
+    }
+    if (refreshResult.status === 'unauthorized' && sessionEpoch === epochBeforeRefresh) {
+      clearAccessToken();
+      onUnauthorizedCallback?.();
+    }
   }
 
   if (!res.ok) {

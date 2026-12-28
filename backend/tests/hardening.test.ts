@@ -486,6 +486,9 @@ describe('TaskForge Hardening & Regression Suite', () => {
         .set('Cookie', `${REFRESH_COOKIE_NAME}=${expiredRefresh}`)
         .expect(401);
       expect(expRes.body.error.code).toBe('REFRESH_TOKEN_EXPIRED');
+      const clearedOnExp = expRes.headers['set-cookie'];
+      const clearedList = Array.isArray(clearedOnExp) ? clearedOnExp : clearedOnExp ? [clearedOnExp] : [];
+      expect(clearedList.some((c) => c.startsWith(`${REFRESH_COOKIE_NAME}=;`))).toBe(true);
 
       const badOrigin = await request(app)
         .post('/api/auth/refresh')
@@ -581,6 +584,43 @@ describe('TaskForge Hardening & Regression Suite', () => {
 
       await new Promise((resolve) => setTimeout(resolve, 150));
       await request(miniApp).get('/ping').expect(200);
+    });
+    it('does not clear refresh cookie on REFRESH_TOKEN_REVOKED but clears invalid tokens', async () => {
+      const regRes = await request(app)
+        .post('/api/auth/register')
+        .send({ name: 'Cookie Race', email: 'cookierace@test.local', password: 'Password123!' })
+        .expect(201);
+      const cookie = (regRes.headers['set-cookie'] as unknown as string[])[0] ?? '';
+      const cookiePair = cookie.split(';')[0] ?? '';
+
+      // First rotation succeeds.
+      await request(app).post('/api/auth/refresh').set('Cookie', cookiePair).expect(200);
+
+      // Concurrent/replayed old token returns 401 REFRESH_TOKEN_REVOKED without wiping the cookie.
+      const revokedRes = await request(app)
+        .post('/api/auth/refresh')
+        .set('Cookie', cookiePair)
+        .expect(401);
+      expect(revokedRes.body.error.code).toBe('REFRESH_TOKEN_REVOKED');
+      expect(revokedRes.headers['set-cookie']).toBeUndefined();
+
+      // Malformed refresh token IS definitively invalid, so the cookie is cleared.
+      const invalidRes = await request(app)
+        .post('/api/auth/refresh')
+        .set('Cookie', 'taskforge_refresh=not-a-valid-jwt')
+        .expect(401);
+      expect(invalidRes.body.error.code).toBe('INVALID_REFRESH_TOKEN');
+      const clearedCookies = (invalidRes.headers['set-cookie'] as unknown as string[]) ?? [];
+      expect(clearedCookies.some((c) => c.startsWith('taskforge_refresh=;') && c.includes('Expires='))).toBe(true);
+    });
+
+    it('returns identical 401 INVALID_CREDENTIALS for unknown email login attempts', async () => {
+      const res = await request(app)
+        .post('/api/auth/login')
+        .send({ email: 'missing-user@example.com', password: 'WrongPassword123!' })
+        .expect(401);
+      expect(res.body.error.code).toBe('INVALID_CREDENTIALS');
+      expect(res.body.error.message).toBe('Invalid email or password');
     });
   });
 

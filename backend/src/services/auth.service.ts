@@ -11,6 +11,8 @@ import {
 
 const BCRYPT_ROUNDS = 10;
 const MAX_ACTIVE_REFRESH_TOKENS = 10;
+// Precomputed at startup cost factor so unknown-email logins perform comparable bcrypt work.
+const DUMMY_PASSWORD_HASH = bcrypt.hashSync('taskforge-dummy-timing-equalizer', BCRYPT_ROUNDS);
 
 export interface PublicUser {
   id: string;
@@ -83,6 +85,7 @@ export async function loginUser(input: {
     '+passwordHash +refreshTokenHashes'
   );
   if (!user) {
+    await bcrypt.compare(input.password, DUMMY_PASSWORD_HASH);
     throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid email or password');
   }
 
