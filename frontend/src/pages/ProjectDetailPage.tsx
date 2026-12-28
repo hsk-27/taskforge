@@ -1,50 +1,70 @@
 import {
   AlertCircle,
   ArrowLeft,
-  Clock,
   Cpu,
-  Edit3,
   ListTodo,
-  Loader2,
   Plus,
   RefreshCw,
-  RotateCcw,
-  Search,
   Settings,
-  Terminal,
-  Trash2,
   Users,
-  X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { DagSimulatorView } from '../components/DagSimulatorView';
 import { Layout } from '../components/Layout';
 import { LogsDrawer } from '../components/LogsDrawer';
 import { MembersPanel } from '../components/MembersPanel';
-import { RoleBadge, StatusBadge } from '../components/StatusBadge';
+import { ProjectSettingsModal } from '../components/ProjectSettingsModal';
+import { RoleBadge } from '../components/StatusBadge';
+import { TaskBoard, type SortOption } from '../components/TaskBoard';
 import { TaskModal, type TaskFormPayload } from '../components/TaskModal';
+import { ConfirmDialog } from '../components/ui/ConfirmDialog';
+import { StatusSegmentBar } from '../components/ui/StatusSegmentBar';
+import { useToast } from '../components/ui/ToastProvider';
+import { useDocumentTitle } from '../components/ui/useDocumentTitle';
 import { ApiError, apiRequest, getServerNowMs } from '../lib/api';
-import { formatLeaseRemaining } from '../lib/format';
 import type { DagResponse, ProjectDetail, StatusCounts, TaskItem, TaskStatus } from '../types/api';
 
 type TabKey = 'board' | 'dag' | 'members';
-type SortOption = 'priority' | 'createdAt';
 
-const STATUS_FILTERS: Array<'ALL' | TaskStatus> = [
-  'ALL',
-  'PENDING',
-  'READY',
-  'RUNNING',
-  'COMPLETED',
-  'FAILED',
+const VALID_TABS = new Set<TabKey>(['board', 'dag', 'members']);
+
+const PIPELINE_METRICS: Array<{ key: TaskStatus; label: string; toneClass: string }> = [
+  { key: 'READY', label: 'Ready', toneClass: 'text-status-ready-fg' },
+  { key: 'RUNNING', label: 'Running', toneClass: 'text-status-running-fg' },
+  { key: 'PENDING', label: 'Pending', toneClass: 'text-status-pending-fg' },
+  { key: 'COMPLETED', label: 'Completed', toneClass: 'text-status-completed-fg' },
+  { key: 'FAILED', label: 'Failed', toneClass: 'text-status-failed-fg' },
 ];
 
 export function ProjectDetailPage() {
   const { projectId } = useParams<{ projectId: string }>();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { notify } = useToast();
 
-  const [activeTab, setActiveTab] = useState<TabKey>('board');
+  const rawTab = searchParams.get('tab');
+  const activeTab: TabKey =
+    rawTab && VALID_TABS.has(rawTab as TabKey) ? (rawTab as TabKey) : 'board';
+
+  const setActiveTab = useCallback(
+    (tab: TabKey) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (tab === 'board') {
+            next.delete('tab');
+          } else {
+            next.set('tab', tab);
+          }
+          return next;
+        },
+        { replace: true }
+      );
+    },
+    [setSearchParams]
+  );
+
   const [statusFilter, setStatusFilter] = useState<'ALL' | TaskStatus>('ALL');
   const [sortBy, setSortBy] = useState<SortOption>('priority');
   const [searchQuery, setSearchQuery] = useState('');
@@ -62,13 +82,17 @@ export function ProjectDetailPage() {
   const [nowMs, setNowMs] = useState(() => getServerNowMs());
 
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [projName, setProjName] = useState('');
-  const [projDescription, setProjDescription] = useState('');
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
 
+  const [pendingDeleteTask, setPendingDeleteTask] = useState<TaskItem | null>(null);
+  const [deleteTaskBusy, setDeleteTaskBusy] = useState(false);
+  const [confirmDeleteProject, setConfirmDeleteProject] = useState(false);
+
   const loadedProjectIdRef = useRef<string | null>(null);
   const requestSeqRef = useRef(0);
+
+  useDocumentTitle(project ? project.name : 'Project Workspace');
 
   const loadAll = useCallback(
     async (silent = false) => {
@@ -113,32 +137,24 @@ export function ProjectDetailPage() {
 
   // Reset per-project view state when navigating directly between projects.
   useEffect(() => {
+    setProject(null);
+    setTasks([]);
+    setDag(null);
+    setError(null);
     setStatusFilter('ALL');
     setSearchQuery('');
     setLogsTaskId(null);
     setEditingTask(null);
     setModalOpen(false);
     setSettingsOpen(false);
+    setPendingDeleteTask(null);
+    setConfirmDeleteProject(false);
   }, [projectId]);
 
   useEffect(() => {
     void loadAll(false);
   }, [loadAll]);
 
-  useEffect(() => {
-    if (!settingsOpen) {
-      return;
-    }
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setSettingsOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [settingsOpen]);
-
-  // Keep live lease countdowns ticking while any task is RUNNING.
   const hasRunning = useMemo(() => tasks.some((t) => t.status === 'RUNNING'), [tasks]);
   useEffect(() => {
     if (!hasRunning) {
@@ -149,7 +165,6 @@ export function ProjectDetailPage() {
     return () => window.clearInterval(id);
   }, [hasRunning, tasks]);
 
-  // Derive counts directly from `tasks` so filter pills always match the rendered table.
   const liveCounts = useMemo<StatusCounts>(() => {
     const counts: StatusCounts = { PENDING: 0, READY: 0, RUNNING: 0, COMPLETED: 0, FAILED: 0 };
     for (const task of tasks) {
@@ -157,6 +172,9 @@ export function ProjectDetailPage() {
     }
     return counts;
   }, [tasks]);
+
+  const completedPct =
+    tasks.length > 0 ? Math.round((liveCounts.COMPLETED / tasks.length) * 100) : 0;
 
   const taskTitlesById = useMemo(
     () => new Map<string, string>(tasks.map((t) => [t.id, t.title])),
@@ -189,18 +207,7 @@ export function ProjectDetailPage() {
     project?.currentUserRole === 'ADMIN' || project?.currentUserRole === 'MEMBER';
   const isAdmin = project?.currentUserRole === 'ADMIN';
 
-  const openSettings = () => {
-    if (!project) {
-      return;
-    }
-    setProjName(project.name);
-    setProjDescription(project.description);
-    setSettingsError(null);
-    setSettingsOpen(true);
-  };
-
-  const handleSaveProject = async (e: FormEvent) => {
-    e.preventDefault();
+  const handleSaveProject = async (input: { name: string; description: string }) => {
     if (!projectId) {
       return;
     }
@@ -209,10 +216,11 @@ export function ProjectDetailPage() {
     try {
       const res = await apiRequest<{ project: ProjectDetail }>(`/api/projects/${projectId}`, {
         method: 'PATCH',
-        body: { name: projName.trim(), description: projDescription.trim() },
+        body: input,
       });
       setProject(res.project);
       setSettingsOpen(false);
+      notify('Project settings updated.', 'success');
     } catch (err) {
       setSettingsError(err instanceof ApiError ? err.message : 'Unable to update project.');
     } finally {
@@ -220,20 +228,19 @@ export function ProjectDetailPage() {
     }
   };
 
-  const handleDeleteProject = async () => {
+  const executeDeleteProject = async () => {
     if (!project || !projectId) {
-      return;
-    }
-    if (!window.confirm(`Permanently delete "${project.name}" and all of its tasks?`)) {
       return;
     }
     setSettingsError(null);
     setSettingsBusy(true);
     try {
       await apiRequest(`/api/projects/${projectId}`, { method: 'DELETE' });
+      notify(`Deleted project "${project.name}".`, 'info');
       navigate('/projects', { replace: true });
     } catch (err) {
       setSettingsError(err instanceof ApiError ? err.message : 'Unable to delete project.');
+      setConfirmDeleteProject(false);
       setSettingsBusy(false);
     }
   };
@@ -244,36 +251,50 @@ export function ProjectDetailPage() {
     }
     if (taskId) {
       await apiRequest(`/api/tasks/${taskId}`, { method: 'PATCH', body: payload });
+      notify(`Updated task "${payload.title}".`, 'success');
     } else {
       await apiRequest(`/api/projects/${projectId}/tasks`, { method: 'POST', body: payload });
+      notify(`Created task "${payload.title}".`, 'success');
     }
     await loadAll(true);
   };
 
-  const handleDeleteTask = async (task: TaskItem) => {
-    if (!window.confirm(`Delete task "${task.title}"?`)) {
+  const executeDeleteTask = async () => {
+    if (!pendingDeleteTask) {
       return;
     }
     setError(null);
+    setDeleteTaskBusy(true);
     try {
-      await apiRequest(`/api/tasks/${task.id}`, { method: 'DELETE' });
-      if (logsTaskId === task.id) {
+      await apiRequest(`/api/tasks/${pendingDeleteTask.id}`, { method: 'DELETE' });
+      if (logsTaskId === pendingDeleteTask.id) {
         setLogsTaskId(null);
       }
+      notify(`Deleted task "${pendingDeleteTask.title}".`, 'info');
+      setPendingDeleteTask(null);
       await loadAll(true);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to delete task.');
+      setPendingDeleteTask(null);
+    } finally {
+      setDeleteTaskBusy(false);
     }
   };
 
-  const handleRetryTask = async (taskId: string) => {
+  const handleRetryTask = async (task: TaskItem) => {
     setError(null);
     try {
-      await apiRequest(`/api/tasks/${taskId}/retry`, { method: 'POST' });
+      await apiRequest(`/api/tasks/${task.id}/retry`, { method: 'POST' });
+      notify(`Queued "${task.title}" for retry.`, 'success');
       await loadAll(true);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to retry task.');
     }
+  };
+
+  const handleMetricFilterClick = (status: TaskStatus) => {
+    setActiveTab('board');
+    setStatusFilter((prev) => (prev === status ? 'ALL' : status));
   };
 
   return (
@@ -281,33 +302,50 @@ export function ProjectDetailPage() {
       <div className="mb-4">
         <Link
           to="/projects"
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800"
+          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-[5px] pr-2 text-xs font-medium text-ink-secondary transition hover:text-ink"
         >
-          <ArrowLeft className="h-3.5 w-3.5" />
+          <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
           Back to Projects
         </Link>
       </div>
 
       {loading ? (
-        <div className="flex items-center justify-center gap-2 py-20 text-sm text-slate-500">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          Loading project workspace...
+        <div className="space-y-5" aria-label="Loading project workspace">
+          <div className="h-10 w-64 rounded-[6px] bg-surface-inset motion-safe:animate-pulse" />
+          <div className="h-24 w-full rounded-[10px] border border-line bg-surface motion-safe:animate-pulse" />
+          <div className="h-64 w-full rounded-[10px] border border-line bg-surface motion-safe:animate-pulse" />
         </div>
       ) : !project ? (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 p-6 text-sm text-rose-700">
-          {error ?? 'Project not found.'}
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-status-failed-line bg-status-failed-bg p-6 text-sm text-status-failed-fg"
+        >
+          <span className="flex items-start gap-2">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{error ?? 'Project not found.'}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => void loadAll(false)}
+            className="min-h-[38px] rounded-[6px] border border-status-failed-line bg-surface px-3.5 text-xs font-semibold text-status-failed-fg"
+          >
+            Try again
+          </button>
         </div>
       ) : (
-        <div className="space-y-6">
-          {/* Header */}
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
+        <div className="min-w-0 space-y-6">
+          <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
+            <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2.5">
-                <h1 className="text-2xl font-bold tracking-tight text-slate-900">{project.name}</h1>
+                <h1 className="text-2xl font-semibold tracking-[-0.025em] text-ink sm:text-[28px]">
+                  {project.name}
+                </h1>
                 <RoleBadge role={project.currentUserRole} />
               </div>
               {project.description && (
-                <p className="mt-1 max-w-2xl text-sm text-slate-500">{project.description}</p>
+                <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-ink-secondary">
+                  {project.description}
+                </p>
               )}
             </div>
 
@@ -315,11 +353,14 @@ export function ProjectDetailPage() {
               {isAdmin && (
                 <button
                   type="button"
-                  onClick={openSettings}
+                  onClick={() => {
+                    setSettingsError(null);
+                    setSettingsOpen(true);
+                  }}
                   title="Project settings"
-                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] border border-line-strong bg-surface px-3.5 text-xs font-medium text-ink transition hover:bg-surface-hover sm:min-h-[38px]"
                 >
-                  <Settings className="h-3.5 w-3.5" />
+                  <Settings className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
                   Settings
                 </button>
               )}
@@ -327,9 +368,12 @@ export function ProjectDetailPage() {
                 type="button"
                 onClick={() => void loadAll(true)}
                 disabled={refreshing}
-                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] border border-line-strong bg-surface px-3.5 text-xs font-medium text-ink transition hover:bg-surface-hover disabled:opacity-60 sm:min-h-[38px]"
               >
-                <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+                <RefreshCw
+                  className={`h-3.5 w-3.5 text-ink-muted ${refreshing ? 'motion-safe:animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
                 Refresh
               </button>
               {canManageTasks && (
@@ -339,256 +383,147 @@ export function ProjectDetailPage() {
                     setEditingTask(null);
                     setModalOpen(true);
                   }}
-                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700"
+                  className="inline-flex min-h-[44px] flex-1 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] bg-ink px-4 text-xs font-semibold text-white transition hover:bg-[#272c33] sm:min-h-[38px] sm:flex-none"
                 >
-                  <Plus className="h-3.5 w-3.5" />
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                   Add Task
                 </button>
               )}
             </div>
           </div>
 
+          <section
+            aria-label="Pipeline status summary"
+            className="overflow-hidden rounded-[10px] border border-line bg-surface shadow-panel"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-3.5 pb-2.5 sm:px-5">
+              <div className="flex items-baseline gap-2.5">
+                <span className="tnum text-sm font-semibold text-ink">
+                  {completedPct}% complete
+                </span>
+                <span className="tnum font-mono text-[11px] text-ink-muted">
+                  {liveCounts.COMPLETED} of {tasks.length} tasks finished
+                </span>
+              </div>
+              <span className="hidden font-mono text-[10px] tracking-[0.05em] text-ink-muted uppercase sm:inline">
+                Click a status to filter
+              </span>
+            </div>
+            <div className="px-4 pb-3.5 sm:px-5">
+              <StatusSegmentBar counts={liveCounts} heightClass="h-2" />
+            </div>
+            <div className="grid grid-cols-5 divide-x divide-line border-t border-line bg-surface-subtle">
+              {PIPELINE_METRICS.map((metric) => {
+                const active = activeTab === 'board' && statusFilter === metric.key;
+                return (
+                  <button
+                    key={metric.key}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => handleMetricFilterClick(metric.key)}
+                    className={`flex min-h-[54px] flex-col items-center justify-center px-1.5 py-2 text-center transition sm:flex-row sm:justify-between sm:px-4 ${
+                      active
+                        ? 'bg-accent-soft ring-1 ring-inset ring-accent-line'
+                        : 'hover:bg-surface-hover'
+                    }`}
+                  >
+                    <span
+                      className={`truncate font-mono text-[10px] font-medium uppercase ${metric.toneClass}`}
+                    >
+                      {metric.label}
+                    </span>
+                    <span className="tnum text-base font-semibold text-ink sm:text-lg">
+                      {liveCounts[metric.key]}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
           {error && (
-            <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-[8px] border border-status-failed-line bg-status-failed-bg px-4 py-3 text-sm text-status-failed-fg"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
               <span>{error}</span>
             </div>
           )}
 
-          {/* Summary Tabs */}
-          <div className="overflow-x-auto overflow-y-hidden border-b border-slate-200">
-            <nav className="flex min-w-max gap-5 text-sm sm:gap-6">
+          <div className="border-b border-line">
+            <nav aria-label="Project sections" className="grid grid-cols-3 sm:flex sm:gap-6">
               <button
                 type="button"
+                aria-current={activeTab === 'board' ? 'page' : undefined}
                 onClick={() => setActiveTab('board')}
-                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-1 pb-3 font-medium transition ${
+                className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 border-b-2 px-1.5 text-xs font-medium transition sm:justify-start sm:px-1 sm:text-sm ${
                   activeTab === 'board'
-                    ? 'border-indigo-600 text-indigo-600'
-                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                    ? 'border-accent text-accent-strong'
+                    : 'border-transparent text-ink-secondary hover:text-ink'
                 }`}
               >
-                <ListTodo className="h-4 w-4" />
-                Task Board ({tasks.length})
+                <ListTodo className="hidden h-4 w-4 shrink-0 sm:block" aria-hidden="true" />
+                <span className="truncate sm:hidden">Board ({tasks.length})</span>
+                <span className="hidden sm:inline">Task Board ({tasks.length})</span>
               </button>
               <button
                 type="button"
+                aria-current={activeTab === 'dag' ? 'page' : undefined}
                 onClick={() => setActiveTab('dag')}
-                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-1 pb-3 font-medium transition ${
+                className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 border-b-2 px-1.5 text-xs font-medium transition sm:justify-start sm:px-1 sm:text-sm ${
                   activeTab === 'dag'
-                    ? 'border-indigo-600 text-indigo-600'
-                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                    ? 'border-accent text-accent-strong'
+                    : 'border-transparent text-ink-secondary hover:text-ink'
                 }`}
               >
-                <Cpu className="h-4 w-4" />
-                DAG &amp; Queue Simulator
+                <Cpu className="hidden h-4 w-4 shrink-0 sm:block" aria-hidden="true" />
+                <span className="truncate sm:hidden">DAG &amp; Sim</span>
+                <span className="hidden sm:inline">DAG &amp; Queue Simulator</span>
               </button>
               <button
                 type="button"
+                aria-current={activeTab === 'members' ? 'page' : undefined}
                 onClick={() => setActiveTab('members')}
-                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-1 pb-3 font-medium transition ${
+                className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 border-b-2 px-1.5 text-xs font-medium transition sm:justify-start sm:px-1 sm:text-sm ${
                   activeTab === 'members'
-                    ? 'border-indigo-600 text-indigo-600'
-                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                    ? 'border-accent text-accent-strong'
+                    : 'border-transparent text-ink-secondary hover:text-ink'
                 }`}
               >
-                <Users className="h-4 w-4" />
-                Members ({project.members.length})
+                <Users className="hidden h-4 w-4 shrink-0 sm:block" aria-hidden="true" />
+                <span className="truncate">Members ({project.members.length})</span>
               </button>
             </nav>
           </div>
 
           {activeTab === 'board' && (
-            <div className="space-y-4">
-              {/* Filters, Search & Sort */}
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  {STATUS_FILTERS.map((status) => {
-                    const count = status === 'ALL' ? tasks.length : liveCounts[status];
-                    const active = statusFilter === status;
-                    return (
-                      <button
-                        key={status}
-                        type="button"
-                        onClick={() => setStatusFilter(status)}
-                        className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition ${
-                          active
-                            ? 'bg-slate-900 text-white'
-                            : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                        }`}
-                      >
-                        <span>{status}</span>
-                        <span
-                          className={`rounded-full px-1.5 py-0.5 text-[10px] leading-none ${
-                            active ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
-                          }`}
-                        >
-                          {count}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="relative">
-                    <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                    <input
-                      type="search"
-                      aria-label="Filter tasks"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Filter tasks..."
-                      className="w-44 rounded-lg border border-slate-200 bg-white py-1.5 pr-3 pl-8 text-xs focus:border-indigo-500 focus:outline-none sm:w-52"
-                    />
-                  </div>
-                  <select
-                    aria-label="Sort tasks"
-                    value={sortBy}
-                    onChange={(e) => setSortBy(e.target.value as SortOption)}
-                    className="shrink-0 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none"
-                  >
-                    <option value="priority">Sort: Priority</option>
-                    <option value="createdAt">Sort: Created (FIFO)</option>
-                  </select>
-                </div>
-              </div>
-
-              {filteredTasks.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
-                  <ListTodo className="mx-auto h-8 w-8 text-slate-400" />
-                  <h3 className="mt-3 text-sm font-semibold text-slate-900">
-                    {tasks.length === 0 ? 'No tasks yet' : 'No matching tasks'}
-                  </h3>
-                  <p className="mt-1 text-sm text-slate-500">
-                    {tasks.length === 0
-                      ? 'Add tasks with priorities and dependencies to build a DAG.'
-                      : 'Adjust your status filter or search query to view other tasks.'}
-                  </p>
-                </div>
-              ) : (
-                <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-                  <table className="w-full min-w-[780px] text-left text-sm">
-                    <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold tracking-wide text-slate-500 uppercase">
-                      <tr>
-                        <th className="px-5 py-3">Task</th>
-                        <th className="px-4 py-3">Status</th>
-                        <th className="px-4 py-3">Priority</th>
-                        <th className="px-4 py-3">Dependencies</th>
-                        <th className="px-4 py-3">Attempts / Lease</th>
-                        <th className="px-5 py-3 text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {filteredTasks.map((task) => {
-                        const leaseLabel =
-                          task.status === 'RUNNING'
-                            ? formatLeaseRemaining(task.leaseExpiresAt, nowMs)
-                            : null;
-                        return (
-                          <tr key={task.id} className="hover:bg-slate-50/70">
-                            <td className="px-5 py-3.5">
-                              <div className="font-semibold text-slate-900">{task.title}</div>
-                              {task.description && (
-                                <div className="mt-0.5 line-clamp-1 text-xs text-slate-500">
-                                  {task.description}
-                                </div>
-                              )}
-                            </td>
-                            <td className="px-4 py-3.5">
-                              <StatusBadge status={task.status} />
-                            </td>
-                            <td className="px-4 py-3.5 font-mono text-xs font-semibold text-slate-700">
-                              P{task.priority}
-                            </td>
-                            <td className="px-4 py-3.5">
-                              {task.dependsOn.length === 0 ? (
-                                <span className="text-xs text-slate-400">Root</span>
-                              ) : (
-                                <div className="flex flex-wrap gap-1">
-                                  {task.dependsOn.map((depId) => (
-                                    <span
-                                      key={depId}
-                                      className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] text-slate-600"
-                                    >
-                                      {taskTitlesById.get(depId) ?? depId.slice(-6)}
-                                    </span>
-                                  ))}
-                                </div>
-                              )}
-                            </td>
-                            <td className="px-4 py-3.5 text-xs text-slate-600">
-                              <div className="font-mono">
-                                {task.attempts}/{task.maxAttempts}
-                              </div>
-                              {leaseLabel && (
-                                <div
-                                  className={`mt-0.5 inline-flex items-center gap-1 font-medium ${
-                                    leaseLabel === 'Expired' ? 'text-rose-600' : 'text-amber-700'
-                                  }`}
-                                >
-                                  <Clock className="h-3 w-3" />
-                                  {task.workerId ?? 'worker'} ({leaseLabel})
-                                </div>
-                              )}
-                            </td>
-                            <td className="px-5 py-3.5">
-                              <div className="flex items-center justify-end gap-1.5">
-                                <button
-                                  type="button"
-                                  aria-label={`View execution logs for ${task.title} (${task.executionLogs.length})`}
-                                  title="View execution logs"
-                                  onClick={() => setLogsTaskId(task.id)}
-                                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                                >
-                                  <Terminal className="h-3.5 w-3.5" />
-                                  {task.executionLogs.length}
-                                </button>
-                                {canManageTasks && task.status === 'FAILED' && (
-                                  <button
-                                    type="button"
-                                    aria-label={`Retry failed task ${task.title}`}
-                                    title="Retry failed task"
-                                    onClick={() => void handleRetryTask(task.id)}
-                                    className="rounded-md p-1.5 text-indigo-600 hover:bg-indigo-50"
-                                  >
-                                    <RotateCcw className="h-3.5 w-3.5" />
-                                  </button>
-                                )}
-                                {canManageTasks && (
-                                  <button
-                                    type="button"
-                                    aria-label={`Edit task ${task.title}`}
-                                    title="Edit task"
-                                    onClick={() => {
-                                      setEditingTask(task);
-                                      setModalOpen(true);
-                                    }}
-                                    className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-                                  >
-                                    <Edit3 className="h-3.5 w-3.5" />
-                                  </button>
-                                )}
-                                {isAdmin && (
-                                  <button
-                                    type="button"
-                                    aria-label={`Delete task ${task.title}`}
-                                    title="Delete task"
-                                    onClick={() => void handleDeleteTask(task)}
-                                    className="rounded-md p-1.5 text-rose-500 hover:bg-rose-50"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
+            <TaskBoard
+              allTasksCount={tasks.length}
+              filteredTasks={filteredTasks}
+              liveCounts={liveCounts}
+              statusFilter={statusFilter}
+              searchQuery={searchQuery}
+              sortBy={sortBy}
+              nowMs={nowMs}
+              taskTitlesById={taskTitlesById}
+              canManageTasks={canManageTasks}
+              isAdmin={isAdmin}
+              onStatusFilterChange={setStatusFilter}
+              onSearchQueryChange={setSearchQuery}
+              onSortByChange={setSortBy}
+              onResetFilters={() => {
+                setStatusFilter('ALL');
+                setSearchQuery('');
+              }}
+              onViewLogs={(id) => setLogsTaskId(id)}
+              onRetryTask={(task) => void handleRetryTask(task)}
+              onEditTask={(task) => {
+                setEditingTask(task);
+                setModalOpen(true);
+              }}
+              onDeleteTask={(task) => setPendingDeleteTask(task)}
+            />
           )}
 
           {activeTab === 'dag' && (
@@ -608,87 +543,21 @@ export function ProjectDetailPage() {
         </div>
       )}
 
-      {settingsOpen && project && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs"
-          onClick={() => setSettingsOpen(false)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
-              <h2 className="text-base font-semibold text-slate-900">Project Settings</h2>
-              <button
-                type="button"
-                aria-label="Close project settings"
-                onClick={() => setSettingsOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <form onSubmit={handleSaveProject} className="space-y-4 p-5">
-              {settingsError && (
-                <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span>{settingsError}</span>
-                </div>
-              )}
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">
-                  Project Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  minLength={2}
-                  value={projName}
-                  onChange={(e) => setProjName(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Description</label>
-                <textarea
-                  rows={3}
-                  value={projDescription}
-                  onChange={(e) => setProjDescription(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none"
-                />
-              </div>
-              <div className="flex flex-col-reverse gap-3 border-t border-slate-100 pt-4 sm:flex-row sm:items-center sm:justify-between">
-                <button
-                  type="button"
-                  disabled={settingsBusy}
-                  onClick={() => void handleDeleteProject()}
-                  className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  Delete Project
-                </button>
-                <div className="flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setSettingsOpen(false)}
-                    className="whitespace-nowrap rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={settingsBusy}
-                    className="whitespace-nowrap rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
-                  >
-                    {settingsBusy ? 'Saving...' : 'Save Changes'}
-                  </button>
-                </div>
-              </div>
-            </form>
-          </div>
-        </div>
+      {project && (
+        <ProjectSettingsModal
+          open={settingsOpen}
+          suspended={confirmDeleteProject}
+          initialName={project.name}
+          initialDescription={project.description}
+          busy={settingsBusy}
+          error={settingsError}
+          onClose={() => {
+            setSettingsOpen(false);
+            setSettingsError(null);
+          }}
+          onSave={handleSaveProject}
+          onRequestDelete={() => setConfirmDeleteProject(true)}
+        />
       )}
 
       <TaskModal
@@ -703,6 +572,34 @@ export function ProjectDetailPage() {
         task={logsTask}
         taskTitlesById={taskTitlesById}
         onClose={() => setLogsTaskId(null)}
+      />
+
+      <ConfirmDialog
+        open={pendingDeleteTask !== null}
+        title="Delete task?"
+        description={
+          pendingDeleteTask
+            ? `Permanently delete "${pendingDeleteTask.title}"? Tasks that are currently running or depended on by other tasks cannot be deleted.`
+            : ''
+        }
+        confirmLabel="Delete task"
+        busy={deleteTaskBusy}
+        onCancel={() => setPendingDeleteTask(null)}
+        onConfirm={() => void executeDeleteTask()}
+      />
+
+      <ConfirmDialog
+        open={confirmDeleteProject && project !== null}
+        title="Delete entire project?"
+        description={
+          project
+            ? `Permanently delete "${project.name}" along with all ${tasks.length} task(s) and execution logs? This action cannot be undone.`
+            : ''
+        }
+        confirmLabel="Delete project"
+        busy={settingsBusy}
+        onCancel={() => setConfirmDeleteProject(false)}
+        onConfirm={() => void executeDeleteProject()}
       />
     </Layout>
   );
