@@ -836,12 +836,48 @@ describe('TaskForge Hardening & Regression Suite', () => {
       expect(persisted?.maxAttempts).toBe(1);
     });
 
+    it('keeps buildDagView deterministic on diamond and priority ties', async () => {
+      const { projectId, adminToken } = await setupProject();
+      const root = (
+        await request(app)
+          .post(`/api/projects/${projectId}/tasks`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ title: 'Root', priority: 5 })
+          .expect(201)
+      ).body.task.id as string;
+      const low = (
+        await request(app)
+          .post(`/api/projects/${projectId}/tasks`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ title: 'Low', priority: 2, dependsOn: [root] })
+          .expect(201)
+      ).body.task.id as string;
+      const high = (
+        await request(app)
+          .post(`/api/projects/${projectId}/tasks`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ title: 'High', priority: 9, dependsOn: [root] })
+          .expect(201)
+      ).body.task.id as string;
+      const leaf = (
+        await request(app)
+          .post(`/api/projects/${projectId}/tasks`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ title: 'Leaf', priority: 5, dependsOn: [low, high] })
+          .expect(201)
+      ).body.task.id as string;
+
+      const docs = await Task.find({ projectId }).sort({ priority: -1, createdAt: 1 });
+      const dag = buildDagView(docs);
+      expect(dag.topologicalOrder).toEqual([root, high, low, leaf]);
+      expect(dag.layers).toEqual([[root], [high, low], [leaf]]);
+    });
   });
 
   describe('P1 — Graph limits & iterative DFS safety', () => {
     it('enforces MAX_DEPS_PER_TASK, MAX_GRAPH_DEPTH without recursion, and MAX_TASKS_PER_PROJECT', async () => {
       // Excessive dependencies rejected.
-      const baseRefs = Array.from({ length: MAX_DEPS_PER_TASK + 1 }, (_, i) => ({
+      const baseRefs = Array.from({ length: MAX_DEPS_PER_TASK + 1 }, () => ({
         id: new mongoose.Types.ObjectId().toString(),
         dependsOn: [],
         status: 'COMPLETED' as const,

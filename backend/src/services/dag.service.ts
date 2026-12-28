@@ -233,6 +233,7 @@ export function buildDagView(tasks: TaskDocument[]): DagView {
     const currentLayer = layerById.get(currentId) ?? 0;
 
     const nextIds = dependents.get(currentId) ?? [];
+    let added = false;
     for (const nextId of nextIds) {
       const nextLayer = Math.max(layerById.get(nextId) ?? 0, currentLayer + 1);
       layerById.set(nextId, nextLayer);
@@ -241,9 +242,12 @@ export function buildDagView(tasks: TaskDocument[]): DagView {
       inDegree.set(nextId, remaining);
       if (remaining === 0) {
         queue.push(nextId);
+        added = true;
       }
     }
-    queue.sort(compareTasks);
+    if (added && queue.length > 1) {
+      queue.sort(compareTasks);
+    }
   }
 
   if (topologicalOrder.length !== tasks.length) {
