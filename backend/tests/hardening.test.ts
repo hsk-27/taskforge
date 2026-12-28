@@ -585,6 +585,39 @@ describe('TaskForge Hardening & Regression Suite', () => {
       await new Promise((resolve) => setTimeout(resolve, 150));
       await request(miniApp).get('/ping').expect(200);
     });
+
+    it('bounds rate-limiter bucket map size, preserves throttled buckets, and groups IPv6 /64 prefixes', async () => {
+      const miniApp = express();
+      miniApp.set('trust proxy', true);
+      miniApp.use(createRateLimiter({ name: 'cap_test', windowMs: 2_000, max: 1, maxEntries: 2 }));
+      miniApp.get('/ping', (_req, res) => res.json({ ok: true }));
+      miniApp.use(errorHandler);
+
+      // Fill map with 1 unthrottled bucket (10.0.0.1) and 1 throttled bucket (10.0.0.2).
+      await request(miniApp).get('/ping').set('X-Forwarded-For', '10.0.0.1').expect(200);
+      await request(miniApp).get('/ping').set('X-Forwarded-For', '10.0.0.2').expect(200);
+      await request(miniApp).get('/ping').set('X-Forwarded-For', '10.0.0.2').expect(429);
+
+      // Third IP evicts the unthrottled entry (10.0.0.1) while keeping 10.0.0.2 blocked.
+      await request(miniApp).get('/ping').set('X-Forwarded-For', '10.0.0.3').expect(200);
+      await request(miniApp).get('/ping').set('X-Forwarded-For', '10.0.0.2').expect(429);
+
+      // Throttle 10.0.0.3 as well; now all entries are throttled so unknown IPs fail closed.
+      await request(miniApp).get('/ping').set('X-Forwarded-For', '10.0.0.3').expect(429);
+      await request(miniApp).get('/ping').set('X-Forwarded-For', '10.0.0.4').expect(429);
+      await request(miniApp).get('/ping').set('X-Forwarded-For', '10.0.0.2').expect(429);
+
+      // Separate limiter verifies IPv6 /64 prefix grouping across rotating interface IDs.
+      const v6App = express();
+      v6App.set('trust proxy', true);
+      v6App.use(createRateLimiter({ name: 'v6_test', windowMs: 2_000, max: 1, maxEntries: 10 }));
+      v6App.get('/ping', (_req, res) => res.json({ ok: true }));
+      v6App.use(errorHandler);
+
+      await request(v6App).get('/ping').set('X-Forwarded-For', '2001:db8:1:2::1').expect(200);
+      await request(v6App).get('/ping').set('X-Forwarded-For', '2001:db8:1:2::ffff').expect(429);
+      await request(v6App).get('/ping').set('X-Forwarded-For', '2001:db8:1:3::1').expect(200);
+    });
     it('does not clear refresh cookie on REFRESH_TOKEN_REVOKED but clears invalid tokens', async () => {
       const regRes = await request(app)
         .post('/api/auth/register')
