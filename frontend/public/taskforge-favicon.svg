@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="TaskForge">
+  <rect width="64" height="64" rx="13" fill="#15181C" />
+  <path
+    d="M16 16H48V19.4L44.6 22.8H31.5V30.4H24.5V22.8H16V16Z"
+    fill="#FFFFFF"
+  />
+  <path
+    d="M24.5 34H30.3L34.3 30H39.8V35.8H36.6L31.5 40.9V48H24.5V34Z"
+    fill="#FFFFFF"
+  />
+  <rect x="42.2" y="30" width="5.8" height="5.8" fill="#4DB8CC" />
+</svg>

@@ -1,34 +1,65 @@
+import { CheckCircle2, CircleDashed, CircleDot, Loader2, XCircle } from 'lucide-react';
 import type { Role, TaskStatus } from '../types/api';
 
-const STATUS_STYLES: Record<TaskStatus, string> = {
-  PENDING: 'bg-slate-100 text-slate-700 ring-slate-200',
-  READY: 'bg-sky-50 text-sky-700 ring-sky-200',
-  RUNNING: 'bg-amber-50 text-amber-800 ring-amber-200',
-  COMPLETED: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
-  FAILED: 'bg-rose-50 text-rose-700 ring-rose-200',
-};
+interface StatusMeta {
+  label: string;
+  className: string;
+  icon: typeof CircleDashed;
+  spin?: boolean;
+}
 
-const DOT_STYLES: Record<TaskStatus, string> = {
-  PENDING: 'bg-slate-400',
-  READY: 'bg-sky-500',
-  RUNNING: 'bg-amber-500 animate-pulse',
-  COMPLETED: 'bg-emerald-500',
-  FAILED: 'bg-rose-500',
+const STATUS_META: Record<TaskStatus, StatusMeta> = {
+  PENDING: {
+    label: 'PENDING',
+    className:
+      'bg-status-pending-bg text-status-pending-fg border-status-pending-line',
+    icon: CircleDashed,
+  },
+  READY: {
+    label: 'READY',
+    className: 'bg-status-ready-bg text-status-ready-fg border-status-ready-line',
+    icon: CircleDot,
+  },
+  RUNNING: {
+    label: 'RUNNING',
+    className:
+      'bg-status-running-bg text-status-running-fg border-status-running-line',
+    icon: Loader2,
+    spin: true,
+  },
+  COMPLETED: {
+    label: 'COMPLETED',
+    className:
+      'bg-status-completed-bg text-status-completed-fg border-status-completed-line',
+    icon: CheckCircle2,
+  },
+  FAILED: {
+    label: 'FAILED',
+    className: 'bg-status-failed-bg text-status-failed-fg border-status-failed-line',
+    icon: XCircle,
+  },
 };
 
 const ROLE_STYLES: Record<Role, string> = {
-  ADMIN: 'bg-indigo-50 text-indigo-700 ring-indigo-200',
-  MEMBER: 'bg-slate-100 text-slate-700 ring-slate-200',
-  WORKER: 'bg-violet-50 text-violet-700 ring-violet-200',
+  ADMIN: 'bg-ink text-white border-ink',
+  MEMBER: 'bg-surface-inset text-ink-secondary border-line-strong',
+  WORKER: 'bg-accent-soft text-accent-strong border-accent-line',
 };
 
-export function StatusBadge({ status }: { status: TaskStatus }) {
+export function StatusBadge({ status, compact = false }: { status: TaskStatus; compact?: boolean }) {
+  const meta = STATUS_META[status];
+  const Icon = meta.icon;
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${STATUS_STYLES[status]}`}
+      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[5px] border font-mono font-medium tracking-[0.02em] ${
+        compact ? 'px-1.5 py-0.5 text-[11px]' : 'px-2 py-0.5 text-[11px]'
+      } ${meta.className}`}
     >
-      <span className={`h-1.5 w-1.5 rounded-full ${DOT_STYLES[status]}`} />
-      {status}
+      <Icon
+        className={`h-3 w-3 shrink-0 ${meta.spin ? 'motion-safe:animate-spin' : ''}`}
+        aria-hidden="true"
+      />
+      <span>{meta.label}</span>
     </span>
   );
 }
@@ -36,7 +67,7 @@ export function StatusBadge({ status }: { status: TaskStatus }) {
 export function RoleBadge({ role }: { role: Role }) {
   return (
     <span
-      className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold tracking-wide ring-1 ring-inset ${ROLE_STYLES[role]}`}
+      className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-[5px] border px-1.5 py-0.5 font-mono text-[10px] font-semibold tracking-[0.05em] ${ROLE_STYLES[role]}`}
     >
       {role}
     </span>

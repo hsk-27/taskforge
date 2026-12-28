@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="frontend/public/taskforge-favicon.svg" alt="TaskForge logo" width="48" height="48" />
+</p>
+
 # TaskForge
 
 [![CI](https://github.com/hsk-27/taskforge/actions/workflows/ci.yml/badge.svg)](https://github.com/hsk-27/taskforge/actions/workflows/ci.yml)

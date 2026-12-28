@@ -1,10 +1,240 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* Typography */
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Core Architectural Surface & Ink Palette */
+  --color-canvas: #f5f4ef;
+  --color-surface: #ffffff;
+  --color-surface-subtle: #faf9f6;
+  --color-surface-inset: #ecebe4;
+  --color-surface-hover: #f2f0e8;
+  --color-terminal: #111418;
+  --color-terminal-raised: #181d23;
+  --color-terminal-line: #283039;
+
+  --color-line: #e0ddd3;
+  --color-line-strong: #c9c5b8;
+
+  --color-ink: #15181c;
+  --color-ink-secondary: #434952;
+  --color-ink-muted: #5c636e;
+
+  /* Brand Action & Blueprint Accent (high contrast against white/canvas) */
+  --color-accent: #0e5a6d;
+  --color-accent-strong: #0a4250;
+  --color-accent-soft: #e6f2f5;
+  --color-accent-line: #9bc7d2;
+
+  /* Semantic Status Tokens (all text tokens >= 4.5:1 on tinted bg) */
+  --color-status-pending-bg: #f3f2ed;
+  --color-status-pending-fg: #4a5058;
+  --color-status-pending-line: #d6d3c8;
+  --color-status-pending-bar: #9ca3af;
+
+  --color-status-ready-bg: #eaf2ff;
+  --color-status-ready-fg: #1448a8;
+  --color-status-ready-line: #b8d1fc;
+  --color-status-ready-bar: #2563eb;
+
+  --color-status-running-bg: #fff4df;
+  --color-status-running-fg: #874700;
+  --color-status-running-line: #eccb92;
+  --color-status-running-bar: #d97706;
+
+  --color-status-completed-bg: #e7f6ee;
+  --color-status-completed-fg: #0a6343;
+  --color-status-completed-line: #a6dcc3;
+  --color-status-completed-bar: #059669;
+
+  --color-status-failed-bg: #fdecef;
+  --color-status-failed-fg: #a31b34;
+  --color-status-failed-line: #f2b7c2;
+  --color-status-failed-bar: #dc2626;
+
+  /* Elevation */
+  --shadow-panel: 0 1px 2px rgba(21, 24, 28, 0.04), 0 0 0 1px rgba(21, 24, 28, 0.02);
+  --shadow-raised: 0 6px 20px -6px rgba(21, 24, 28, 0.12), 0 2px 6px -2px rgba(21, 24, 28, 0.05);
+  --shadow-dialog: 0 24px 60px -16px rgba(17, 20, 24, 0.28), 0 0 0 1px rgba(21, 24, 28, 0.06);
+
+  /* Radii */
+  --radius-control: 6px;
+  --radius-panel: 10px;
+  --radius-dialog: 12px;
 }
 
-body {
-  font-family: var(--font-sans);
+@layer base {
+  html {
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-feature-settings: "cv02", "cv03", "cv04";
+  }
+
+  /* Consistent, accessible keyboard focus indicator across all controls */
+  :is(a, button, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  /* Clean inline code styling */
+  code {
+    font-family: var(--font-mono);
+    font-size: 0.9em;
+  }
+}
+
+/* Signature drafting surfaces (DAG canvas + Auth schematic panel) */
+.drafting-grid {
+  background-color: #faf9f5;
+  background-image: radial-gradient(#d4d0c3 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.drafting-grid-dark {
+  background-color: #12161b;
+  background-image: radial-gradient(rgba(155, 199, 210, 0.14) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+/* Numeric alignment utility */
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Unlayered native <select> normalization to guarantee single custom chevron and centered text */
+select.tf-select {
+  -webkit-appearance: none !important;
+  -moz-appearance: none !important;
+  appearance: none !important;
+  background-image: none !important;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+select.tf-select::-ms-expand {
+  display: none;
+}
+@supports selector(::picker-icon) {
+  select.tf-select::picker-icon {
+    display: none;
+  }
+}
+
+/* Subtle horizontal/vertical scrollbar styling for overflow containers */
+.tf-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #c9c5b8 transparent;
+}
+.tf-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.tf-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.tf-scroll::-webkit-scrollbar-thumb {
+  background-color: #c9c5b8;
+  border-radius: 999px;
+}
+.tf-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: #9e998b;
+}
+
+.tf-scroll-dark {
+  scrollbar-width: thin;
+  scrollbar-color: #36414d transparent;
+}
+.tf-scroll-dark::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.tf-scroll-dark::-webkit-scrollbar-track {
+  background: transparent;
+}
+.tf-scroll-dark::-webkit-scrollbar-thumb {
+  background-color: #36414d;
+  border-radius: 999px;
+}
+
+/* Smooth drawer/dialog/toast entrance animations */
+@keyframes tf-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes tf-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes tf-drawer-in {
+  from {
+    transform: translateX(24px);
+    opacity: 0.92;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes tf-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-tf-fade {
+  animation: tf-fade-in 150ms ease-out both;
+}
+
+.animate-tf-dialog {
+  animation: tf-dialog-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-tf-drawer {
+  animation: tf-drawer-in 210ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-tf-toast {
+  animation: tf-toast-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Respect reduced-motion preferences globally */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
