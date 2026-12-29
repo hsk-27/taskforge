@@ -22,6 +22,7 @@ import {
 } from '../src/services/dag.service.js';
 import { REFRESH_COOKIE_NAME } from '../src/utils/cookies.js';
 import { verifyAccessToken } from '../src/utils/jwt.js';
+import { toObjectId } from '../src/utils/objectId.js';
 import { assertSafeSeedEnvironment } from '../src/utils/seedGuard.js';
 import * as taskService from '../src/services/task.service.js';
 
@@ -552,6 +553,9 @@ describe('TaskForge Hardening & Regression Suite', () => {
         { algorithm: 'HS512', expiresIn: '5m' }
       );
       expect(() => verifyAccessToken(hs512Token)).toThrow(/Invalid access token/i);
+
+      expect(() => toObjectId('hello-world!', 'taskId')).toThrow(/Invalid taskId/);
+    });
 
     });
 
