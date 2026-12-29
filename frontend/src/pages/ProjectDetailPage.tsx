@@ -163,7 +163,7 @@ export function ProjectDetailPage() {
     setNowMs(getServerNowMs());
     const id = window.setInterval(() => setNowMs(getServerNowMs()), 1000);
     return () => window.clearInterval(id);
-  }, [hasRunning, tasks]);
+  }, [hasRunning]);
 
   const liveCounts = useMemo<StatusCounts>(() => {
     const counts: StatusCounts = { PENDING: 0, READY: 0, RUNNING: 0, COMPLETED: 0, FAILED: 0 };
