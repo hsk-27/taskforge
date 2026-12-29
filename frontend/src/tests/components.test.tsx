@@ -4,10 +4,12 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LogsDrawer } from '../components/LogsDrawer';
 import { MembersPanel } from '../components/MembersPanel';
+import { ProjectSettingsModal } from '../components/ProjectSettingsModal';
 import { ProtectedRoute } from '../components/ProtectedRoute';
 import { TaskModal } from '../components/TaskModal';
 import { DagNodeCard } from '../components/dag/DagNodeCard';
 import { WorkerSimulatorPanel } from '../components/dag/WorkerSimulatorPanel';
+import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { ErrorBoundary } from '../components/ui/ErrorBoundary';
 import { ToastProvider } from '../components/ui/ToastProvider';
 import { AuthProvider } from '../context/AuthContext';
@@ -430,4 +432,124 @@ describe('TaskForge Frontend Components', () => {
     expect(selectButton.className).not.toContain('focus:outline-none');
     expect(selectButton.className).toContain('focus-visible:outline-2');
   });
+
+  it('closes only the topmost stacked dialog on Escape and preserves focus across parent rerenders', async () => {
+    const user = userEvent.setup();
+    const closeSettings = vi.fn();
+    const closeConfirm = vi.fn();
+
+    const { rerender } = render(
+      <>
+        <ProjectSettingsModal
+          open={true}
+          suspended={false}
+          initialName="Original Pipeline"
+          initialDescription="Initial desc"
+          busy={false}
+          error={null}
+          onClose={() => closeSettings()}
+          onSave={vi.fn().mockResolvedValue(undefined)}
+          onRequestDelete={vi.fn()}
+        />
+        <ConfirmDialog
+          open={true}
+          title="Confirm nested?"
+          description="Only this top dialog should close."
+          confirmLabel="Confirm"
+          onCancel={() => closeConfirm()}
+          onConfirm={vi.fn()}
+        />
+      </>
+    );
+
+    await user.keyboard('{Escape}');
+    expect(closeConfirm).toHaveBeenCalledTimes(1);
+    expect(closeSettings).not.toHaveBeenCalled();
+
+    // Re-render settings alone with a changed initialName prop and verify unsaved draft survives.
+    rerender(
+      <ProjectSettingsModal
+        open={true}
+        suspended={false}
+        initialName="Original Pipeline"
+        initialDescription="Initial desc"
+        busy={false}
+        error={null}
+        onClose={() => closeSettings()}
+        onSave={vi.fn().mockResolvedValue(undefined)}
+        onRequestDelete={vi.fn()}
+      />
+    );
+    const nameInput = screen.getByLabelText(/project name/i);
+    await user.clear(nameInput);
+    await user.type(nameInput, 'Draft Name');
+
+    rerender(
+      <ProjectSettingsModal
+        open={true}
+        suspended={false}
+        initialName="Refreshed Remote Name"
+        initialDescription="Remote desc"
+        busy={false}
+        error={null}
+        onClose={() => closeSettings()}
+        onSave={vi.fn().mockResolvedValue(undefined)}
+        onRequestDelete={vi.fn()}
+      />
+    );
+    expect(screen.getByLabelText(/project name/i)).toHaveValue('Draft Name');
+    expect(screen.getByLabelText(/project name/i)).toHaveFocus();
+
+    // Busy settings modal ignores Escape.
+    rerender(
+      <ProjectSettingsModal
+        open={true}
+        suspended={false}
+        initialName="Refreshed Remote Name"
+        initialDescription="Remote desc"
+        busy={true}
+        error={null}
+        onClose={() => closeSettings()}
+        onSave={vi.fn().mockResolvedValue(undefined)}
+        onRequestDelete={vi.fn()}
+      />
+    );
+    await user.keyboard('{Escape}');
+    expect(closeSettings).not.toHaveBeenCalled();
+  });
+
+  it('requires integer maxAttempts in TaskModal and blocks Escape while submitting', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    let resolveSubmit: (() => void) | undefined;
+    const onSubmit = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSubmit = resolve;
+        })
+    );
+
+    render(
+      <TaskModal
+        open={true}
+        editingTask={null}
+        availableTasks={[]}
+        onClose={onClose}
+        onSubmit={onSubmit}
+      />
+    );
+
+    const attemptsInput = screen.getByLabelText(/max attempts/i);
+    expect(attemptsInput).toBeRequired();
+    expect(attemptsInput).toHaveAttribute('step', '1');
+
+    await user.type(screen.getByLabelText(/^title$/i), 'Atomic Job');
+    await user.click(screen.getByRole('button', { name: /^create task$/i }));
+    await user.keyboard('{Escape}');
+    expect(onClose).not.toHaveBeenCalled();
+
+    resolveSubmit?.();
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
 });

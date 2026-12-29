@@ -59,7 +59,13 @@ export function TaskModal({ open, editingTask, availableTasks, onClose, onSubmit
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useDialogFocus(open, dialogRef, onClose, titleInputRef);
+  const handleClose = () => {
+    if (!submitting) {
+      onClose();
+    }
+  };
+
+  useDialogFocus(open, dialogRef, handleClose, titleInputRef);
 
   useEffect(() => {
     if (!open) {
@@ -143,7 +149,7 @@ export function TaskModal({ open, editingTask, availableTasks, onClose, onSubmit
   return (
     <div
       className="animate-tf-fade fixed inset-0 z-50 flex items-end justify-center bg-terminal/45 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
-      onClick={onClose}
+      onClick={handleClose}
     >
       <div
         ref={dialogRef}
@@ -168,8 +174,9 @@ export function TaskModal({ open, editingTask, availableTasks, onClose, onSubmit
           <button
             type="button"
             aria-label="Close task modal"
-            onClick={onClose}
-            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[6px] text-ink-muted transition hover:bg-surface-hover hover:text-ink"
+            disabled={submitting}
+            onClick={handleClose}
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[6px] text-ink-muted transition hover:bg-surface-hover hover:text-ink disabled:opacity-50"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -252,6 +259,8 @@ export function TaskModal({ open, editingTask, availableTasks, onClose, onSubmit
                 <input
                   id={attemptsFieldId}
                   type="number"
+                  required
+                  step={1}
                   min={1}
                   max={10}
                   value={maxAttemptsInput}
@@ -343,8 +352,9 @@ export function TaskModal({ open, editingTask, availableTasks, onClose, onSubmit
           <div className="flex shrink-0 flex-col-reverse gap-2 border-t border-line bg-surface-subtle px-5 py-3.5 sm:flex-row sm:justify-end">
             <button
               type="button"
-              onClick={onClose}
-              className="inline-flex min-h-[44px] items-center justify-center rounded-[6px] border border-line-strong bg-surface px-4 text-sm font-medium text-ink transition hover:bg-surface-hover sm:min-h-[38px]"
+              disabled={submitting}
+              onClick={handleClose}
+              className="inline-flex min-h-[44px] items-center justify-center rounded-[6px] border border-line-strong bg-surface px-4 text-sm font-medium text-ink transition hover:bg-surface-hover disabled:opacity-50 sm:min-h-[38px]"
             >
               Cancel
             </button>

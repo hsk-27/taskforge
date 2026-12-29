@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -9,9 +9,13 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(',');
 
+const openDialogStack: symbol[] = [];
+let savedBodyOverflow: string | null = null;
+
 /**
  * Provides Escape-to-close, Tab focus trapping, body scroll locking,
  * and focus restoration for accessible modal dialogs and drawers.
+ * Only the topmost dialog in the stack responds to keyboard events.
  */
 export function useDialogFocus(
   open: boolean,
@@ -19,19 +23,39 @@ export function useDialogFocus(
   onClose: () => void,
   initialFocusRef?: RefObject<HTMLElement | null>
 ): void {
+  const onCloseRef = useRef(onClose);
+  const initialFocusRefHolder = useRef(initialFocusRef);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    initialFocusRefHolder.current = initialFocusRef;
+  }, [initialFocusRef]);
+
   useEffect(() => {
     if (!open) {
       return;
     }
 
+    const token = Symbol('dialog');
+    if (openDialogStack.length === 0) {
+      savedBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+    }
+    openDialogStack.push(token);
+
     const previouslyFocused =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
 
     const rafId = window.requestAnimationFrame(() => {
-      if (initialFocusRef?.current) {
-        initialFocusRef.current.focus();
+      if (openDialogStack[openDialogStack.length - 1] !== token) {
+        return;
+      }
+      const targetRef = initialFocusRefHolder.current;
+      if (targetRef?.current) {
+        targetRef.current.focus();
         return;
       }
       const container = containerRef.current;
@@ -50,10 +74,14 @@ export function useDialogFocus(
     });
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (openDialogStack[openDialogStack.length - 1] !== token) {
+        return;
+      }
+
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
 
@@ -92,10 +120,17 @@ export function useDialogFocus(
     return () => {
       window.cancelAnimationFrame(rafId);
       document.removeEventListener('keydown', handleKeyDown, true);
-      document.body.style.overflow = prevOverflow;
+      const idx = openDialogStack.lastIndexOf(token);
+      if (idx !== -1) {
+        openDialogStack.splice(idx, 1);
+      }
+      if (openDialogStack.length === 0) {
+        document.body.style.overflow = savedBodyOverflow ?? '';
+        savedBodyOverflow = null;
+      }
       if (previouslyFocused && document.contains(previouslyFocused)) {
         previouslyFocused.focus();
       }
     };
-  }, [open, containerRef, onClose, initialFocusRef]);
+  }, [open, containerRef]);
 }

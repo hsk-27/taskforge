@@ -33,15 +33,23 @@ export function ProjectSettingsModal({
 
   const [name, setName] = useState(initialName);
   const [description, setDescription] = useState(initialDescription);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
       setName(initialName);
       setDescription(initialDescription);
     }
+    wasOpenRef.current = open;
   }, [open, initialName, initialDescription]);
 
-  useDialogFocus(open && !suspended, dialogRef, onClose, nameRef);
+  const handleClose = () => {
+    if (!busy) {
+      onClose();
+    }
+  };
+
+  useDialogFocus(open && !suspended, dialogRef, handleClose, nameRef);
 
   if (!open) {
     return null;
@@ -55,7 +63,7 @@ export function ProjectSettingsModal({
   return (
     <div
       className="animate-tf-fade fixed inset-0 z-50 flex items-end justify-center bg-terminal/45 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
-      onClick={onClose}
+      onClick={handleClose}
     >
       <div
         ref={dialogRef}
@@ -73,8 +81,9 @@ export function ProjectSettingsModal({
           <button
             type="button"
             aria-label="Close project settings"
-            onClick={onClose}
-            className="inline-flex h-10 w-10 items-center justify-center rounded-[6px] text-ink-muted transition hover:bg-surface-hover hover:text-ink"
+            disabled={busy}
+            onClick={handleClose}
+            className="inline-flex h-10 w-10 items-center justify-center rounded-[6px] text-ink-muted transition hover:bg-surface-hover hover:text-ink disabled:opacity-50"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -123,8 +132,9 @@ export function ProjectSettingsModal({
           <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-end">
             <button
               type="button"
-              onClick={onClose}
-              className="inline-flex min-h-[44px] items-center justify-center rounded-[6px] border border-line-strong bg-surface px-4 text-xs font-medium text-ink hover:bg-surface-hover sm:min-h-[38px]"
+              disabled={busy}
+              onClick={handleClose}
+              className="inline-flex min-h-[44px] items-center justify-center rounded-[6px] border border-line-strong bg-surface px-4 text-xs font-medium text-ink hover:bg-surface-hover disabled:opacity-50 sm:min-h-[38px]"
             >
               Cancel
             </button>

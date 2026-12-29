@@ -47,9 +47,12 @@ export function ProjectsPage() {
   const createDescId = useId();
 
   const closeCreate = useCallback(() => {
+    if (creating) {
+      return;
+    }
     setShowCreate(false);
     setCreateError(null);
-  }, []);
+  }, [creating]);
 
   useDialogFocus(showCreate, createDialogRef, closeCreate, createNameRef);
 
@@ -435,8 +438,9 @@ export function ProjectsPage() {
               <button
                 type="button"
                 aria-label="Close create project modal"
+                disabled={creating}
                 onClick={closeCreate}
-                className="inline-flex h-10 w-10 items-center justify-center rounded-[6px] text-ink-muted transition hover:bg-surface-hover hover:text-ink"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-[6px] text-ink-muted transition hover:bg-surface-hover hover:text-ink disabled:opacity-50"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -489,8 +493,9 @@ export function ProjectsPage() {
               <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-end">
                 <button
                   type="button"
+                  disabled={creating}
                   onClick={closeCreate}
-                  className="inline-flex min-h-[44px] items-center justify-center rounded-[6px] border border-line-strong bg-surface px-4 text-sm font-medium text-ink transition hover:bg-surface-hover sm:min-h-[38px]"
+                  className="inline-flex min-h-[44px] items-center justify-center rounded-[6px] border border-line-strong bg-surface px-4 text-sm font-medium text-ink transition hover:bg-surface-hover disabled:opacity-50 sm:min-h-[38px]"
                 >
                   Cancel
                 </button>
