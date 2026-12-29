@@ -20,10 +20,10 @@ export function computeDagEdges(
   dag: DagResponse,
   nodeById: Map<string, DagNode>,
   selectedNodeId: string | null
-): { width: number; height: number; edges: ComputedEdge[] } {
+): { width: number; height: number; maxDetourOverflow: number; edges: ComputedEdge[] } {
   const canvasRect = canvas.getBoundingClientRect();
   if (canvasRect.width === 0 || canvasRect.height === 0) {
-    return { width: 0, height: 0, edges: [] };
+    return { width: 0, height: 0, maxDetourOverflow: 0, edges: [] };
   }
 
   // Record the lowest Y coordinate of each column for skip-stage detours.
@@ -40,6 +40,7 @@ export function computeDagEdges(
 
   const edges: ComputedEdge[] = [];
   let detourCount = 0;
+  let maxDetourY = canvasRect.height;
 
   for (const edge of dag.edges) {
     const fromEl = nodeElements.get(edge.from);
@@ -73,6 +74,7 @@ export function computeDagEdges(
     );
     if (pathResult.usedDetour) {
       detourCount += 1;
+      maxDetourY = Math.max(maxDetourY, pathResult.detourY);
     }
     const path = pathResult.path;
 
@@ -95,7 +97,8 @@ export function computeDagEdges(
     });
   }
 
-  return { width: canvasRect.width, height: canvasRect.height, edges };
+  const maxDetourOverflow = Math.max(0, Math.ceil(maxDetourY - canvasRect.height));
+  return { width: canvasRect.width, height: canvasRect.height, maxDetourOverflow, edges };
 }
 
 function buildConnectorPath(
@@ -110,12 +113,12 @@ function buildConnectorPath(
   sourceNode: DagNode | undefined,
   targetNode: DagNode | undefined,
   detourIndex: number
-): { path: string; usedDetour: boolean } {
+): { path: string; usedDetour: boolean; detourY: number } {
   const curveOffset = Math.max(24, Math.abs(endX - startX) * 0.52);
   const directCurve = `M ${startX} ${startY} C ${startX + curveOffset} ${startY}, ${endX - curveOffset} ${endY}, ${endX} ${endY}`;
 
   if (!sourceNode || !targetNode || targetNode.layer - sourceNode.layer <= 1) {
-    return { path: directCurve, usedDetour: false };
+    return { path: directCurve, usedDetour: false, detourY: 0 };
   }
 
   // Find the lowest card sitting vertically between the two endpoints.
@@ -140,12 +143,13 @@ function buildConnectorPath(
   }
 
   if (obstacleBottom === -Infinity) {
-    return { path: directCurve, usedDetour: false };
+    return { path: directCurve, usedDetour: false, detourY: 0 };
   }
 
   const detourY = Math.max(startY, endY, obstacleBottom) + 22 + detourIndex * 10;
   return {
     path: `M ${startX} ${startY} C ${startX + 28} ${startY}, ${startX + 14} ${detourY}, ${startX + 44} ${detourY} L ${endX - 44} ${detourY} C ${endX - 14} ${detourY}, ${endX - 28} ${endY}, ${endX} ${endY}`,
     usedDetour: true,
+    detourY,
   };
 }

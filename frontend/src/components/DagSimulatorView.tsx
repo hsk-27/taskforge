@@ -33,6 +33,7 @@ export function DagSimulatorView({
   const [layoutOverride, setLayoutOverride] = useState<'horizontal' | 'stacked' | null>(null);
   const [computedEdges, setComputedEdges] = useState<ComputedEdge[]>([]);
   const [canvasSize, setCanvasSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [detourOverflowPx, setDetourOverflowPx] = useState(0);
 
   const canvasRef = useRef<HTMLDivElement>(null);
   const nodeElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -81,8 +82,10 @@ export function DagSimulatorView({
     if (result.width > 0 && result.height > 0) {
       setCanvasSize({ w: result.width, h: result.height });
       setComputedEdges(result.edges);
+      setDetourOverflowPx(result.maxDetourOverflow);
     } else {
       setComputedEdges([]);
+      setDetourOverflowPx(0);
     }
   }, [dag, isHorizontal, nodeById, selectedNodeId]);
 
@@ -255,7 +258,10 @@ export function DagSimulatorView({
         )}
 
         {isHorizontal ? (
-          <div className="drafting-grid tf-scroll w-full overflow-x-auto px-5 pt-5 pb-10 lg:px-6 lg:pt-6 lg:pb-12">
+          <div
+            className="drafting-grid tf-scroll w-full overflow-x-auto px-5 pt-5 lg:px-6 lg:pt-6"
+            style={{ paddingBottom: `${Math.max(44, detourOverflowPx + 24)}px` }}
+          >
             <div
               ref={canvasRef}
               className={`relative grid items-start gap-8 lg:gap-10 ${

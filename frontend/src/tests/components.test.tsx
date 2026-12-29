@@ -8,6 +8,7 @@ import { ProjectSettingsModal } from '../components/ProjectSettingsModal';
 import { ProtectedRoute } from '../components/ProtectedRoute';
 import { TaskModal } from '../components/TaskModal';
 import { DagNodeCard } from '../components/dag/DagNodeCard';
+import { computeDagEdges } from '../components/dag/dagGeometry';
 import { WorkerSimulatorPanel } from '../components/dag/WorkerSimulatorPanel';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { ErrorBoundary } from '../components/ui/ErrorBoundary';
@@ -552,4 +553,77 @@ describe('TaskForge Frontend Components', () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
 
+  it('computes positive detour overflow when multiple skip-stage DAG edges stagger below canvas', () => {
+    const makeRect = (left: number, top: number, width: number, height: number): DOMRect =>
+      ({
+        left,
+        top,
+        width,
+        height,
+        right: left + width,
+        bottom: top + height,
+        x: left,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const canvas = document.createElement('div');
+    canvas.getBoundingClientRect = () => makeRect(0, 0, 700, 120);
+
+    const mkNode = (id: string, layer: number, dependsOn: string[]) => ({
+      id,
+      title: id,
+      description: '',
+      status: 'READY' as const,
+      priority: 5,
+      layer,
+      dependsOn,
+      attempts: 0,
+      maxAttempts: 3,
+      claimedBy: null,
+      workerId: null,
+      leaseExpiresAt: null,
+    });
+    const nodes = [
+      mkNode('a1', 0, []),
+      mkNode('a2', 0, []),
+      mkNode('a3', 0, []),
+      mkNode('mid', 1, []),
+      mkNode('end', 2, ['a1', 'a2', 'a3']),
+    ];
+    const rects: Record<string, DOMRect> = {
+      a1: makeRect(0, 20, 150, 80),
+      a2: makeRect(0, 20, 150, 80),
+      a3: makeRect(0, 20, 150, 80),
+      mid: makeRect(250, 20, 150, 80),
+      end: makeRect(500, 20, 150, 80),
+    };
+    const nodeElements = new Map<string, HTMLDivElement>();
+    for (const node of nodes) {
+      const el = document.createElement('div');
+      el.getBoundingClientRect = () => rects[node.id]!;
+      nodeElements.set(node.id, el);
+    }
+
+    const result = computeDagEdges(
+      canvas,
+      nodeElements,
+      {
+        nodes,
+        edges: [
+          { from: 'a1', to: 'end' },
+          { from: 'a2', to: 'end' },
+          { from: 'a3', to: 'end' },
+        ],
+        topologicalOrder: nodes.map((n) => n.id),
+        layers: [['a1', 'a2', 'a3'], ['mid'], ['end']],
+      },
+      new Map(nodes.map((n) => [n.id, n])),
+      null
+    );
+
+    // 3rd staggered detour sits at 100 + 22 + 20 = 142px (22px past 120px canvas height).
+    expect(result.edges).toHaveLength(3);
+    expect(result.maxDetourOverflow).toBeGreaterThanOrEqual(22);
+  });
 });
