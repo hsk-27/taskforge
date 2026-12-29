@@ -18,10 +18,15 @@ function redactValue(value: unknown, depth = 0): unknown {
     return '[Truncated]';
   }
   if (value instanceof Error) {
-    return {
+    const out: Record<string, unknown> = {
       name: value.name,
       message: value.message,
     };
+    const errorCode = (value as { code?: unknown }).code;
+    if (typeof errorCode === 'number' || typeof errorCode === 'string') {
+      out.code = errorCode;
+    }
+    return out;
   }
   if (Array.isArray(value)) {
     return value.map((item) => redactValue(item, depth + 1));

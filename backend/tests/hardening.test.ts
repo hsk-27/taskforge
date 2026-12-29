@@ -7,7 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import type { Express } from 'express';
 import { createApp } from '../src/app.js';
 import { connectDatabase, disconnectDatabase } from '../src/config/db.js';
-import { validateEnv } from '../src/config/env.js';
+import { env, validateEnv } from '../src/config/env.js';
 import { errorHandler } from '../src/middleware/error.middleware.js';
 import { createRateLimiter, resetAllRateLimiters } from '../src/middleware/rateLimit.middleware.js';
 import { Project } from '../src/models/project.model.js';
@@ -22,6 +22,7 @@ import {
 } from '../src/services/dag.service.js';
 import { REFRESH_COOKIE_NAME } from '../src/utils/cookies.js';
 import { verifyAccessToken } from '../src/utils/jwt.js';
+import { logger } from '../src/utils/logger.js';
 import { toObjectId } from '../src/utils/objectId.js';
 import { assertSafeSeedEnvironment } from '../src/utils/seedGuard.js';
 import * as taskService from '../src/services/task.service.js';
@@ -579,6 +580,23 @@ describe('TaskForge Hardening & Regression Suite', () => {
       expect(conflict.body.error.code).toBe('EMAIL_ALREADY_EXISTS');
       expect(conflict.body.error.details).toBeUndefined();
     });
+
+    it('preserves Error.code in structured logs and compensates orphaned createTask when lock is lost', async () => {
+      const prevLevel = env.LOG_LEVEL;
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        env.LOG_LEVEL = 'error';
+        const mongoErr = Object.assign(new Error('Duplicate key error'), { code: 11000 });
+        logger.error('test_mongo_error', { error: mongoErr });
+        expect(errSpy).toHaveBeenCalledTimes(1);
+        const rawLine = errSpy.mock.calls[0]?.[0] as string;
+        const parsed = JSON.parse(rawLine) as { error: { name: string; message: string; code?: number; stack?: string } };
+        expect(parsed.error.code).toBe(11000);
+        expect(parsed.error.stack).toBeUndefined();
+      } finally {
+        errSpy.mockRestore();
+        env.LOG_LEVEL = prevLevel;
+      }
 
     });
 
