@@ -68,7 +68,14 @@ export async function registerUser(input: {
 
   const { accessToken, refreshToken } = issueTokenPair(user);
   user.refreshTokenHashes = [hashToken(refreshToken)];
-  await user.save();
+  try {
+    await user.save();
+  } catch (err: unknown) {
+    if (typeof err === 'object' && err !== null && (err as { code?: number }).code === 11000) {
+      throw new AppError(409, 'EMAIL_ALREADY_EXISTS', 'An account with this email already exists');
+    }
+    throw err;
+  }
 
   return {
     accessToken,

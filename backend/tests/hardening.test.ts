@@ -565,6 +565,21 @@ describe('TaskForge Hardening & Regression Suite', () => {
       expect(reqIdRes.headers['x-request-id']).toMatch(
         /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
       );
+
+      const [r1, r2] = await Promise.all([
+        request(app)
+          .post('/api/auth/register')
+          .send({ name: 'Race User', email: 'race-dup@test.local', password: 'Password123!' }),
+        request(app)
+          .post('/api/auth/register')
+          .send({ name: 'Race User', email: 'race-dup@test.local', password: 'Password123!' }),
+      ]);
+      expect([r1.status, r2.status].sort()).toEqual([201, 409]);
+      const conflict = r1.status === 409 ? r1 : r2;
+      expect(conflict.body.error.code).toBe('EMAIL_ALREADY_EXISTS');
+      expect(conflict.body.error.details).toBeUndefined();
+    });
+
     });
 
     it('prevents stale workers from completing after expiry or reclaim and caps logs at 200', async () => {
