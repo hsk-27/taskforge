@@ -536,6 +536,15 @@ describe('TaskForge Hardening & Regression Suite', () => {
         .expect(403);
       expect(malformedReferer.body.error.code).toBe('CSRF_ORIGIN_REJECTED');
       expect(malformedReferer.body.error.message).toBe('Malformed referer header');
+
+      // Trimmed uppercase allowed origin still passes while array Sec-Fetch-Site cross-site is rejected.
+      const mixedCaseOrigin = await request(app)
+        .post('/api/auth/refresh')
+        .set('Cookie', adminCookie)
+        .set('Origin', 'HTTP://LOCALHOST:5173/')
+        .expect(200);
+      expect(mixedCaseOrigin.body.accessToken).toBeTruthy();
+
     });
 
     it('prevents stale workers from completing after expiry or reclaim and caps logs at 200', async () => {

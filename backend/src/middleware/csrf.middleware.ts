@@ -5,7 +5,7 @@ import { AppError } from '../utils/errors.js';
 function getAllowedOrigins(): Set<string> {
   return new Set(
     env.CORS_ORIGIN.split(',')
-      .map((o) => o.trim().replace(/\/+$/, ''))
+      .map((o) => o.trim().replace(/\/+$/, '').toLowerCase())
       .filter(Boolean)
   );
 }
@@ -16,15 +16,18 @@ function getAllowedOrigins(): Set<string> {
  */
 export function verifyCookieOrigin(req: Request, _res: Response, next: NextFunction): void {
   const secFetchSite = req.headers['sec-fetch-site'];
-  if (secFetchSite === 'cross-site') {
+  const isCrossSite = Array.isArray(secFetchSite)
+    ? secFetchSite.some((v) => v.trim().toLowerCase() === 'cross-site')
+    : typeof secFetchSite === 'string' && secFetchSite.trim().toLowerCase() === 'cross-site';
+  if (isCrossSite) {
     throw new AppError(403, 'CSRF_ORIGIN_REJECTED', 'Cross-site cookie requests are not allowed');
   }
 
   const allowedOrigins = getAllowedOrigins();
   const originHeader = req.headers.origin;
 
-  if (typeof originHeader === 'string' && originHeader.length > 0) {
-    const normalized = originHeader.replace(/\/+$/, '');
+  if (typeof originHeader === 'string' && originHeader.trim().length > 0) {
+    const normalized = originHeader.trim().replace(/\/+$/, '').toLowerCase();
     if (!allowedOrigins.has(normalized)) {
       throw new AppError(403, 'CSRF_ORIGIN_REJECTED', 'Request origin is not permitted');
     }
@@ -33,10 +36,10 @@ export function verifyCookieOrigin(req: Request, _res: Response, next: NextFunct
   }
 
   const refererHeader = req.headers.referer;
-  if (typeof refererHeader === 'string' && refererHeader.length > 0) {
+  if (typeof refererHeader === 'string' && refererHeader.trim().length > 0) {
     let refererOrigin: string;
     try {
-      refererOrigin = new URL(refererHeader).origin.replace(/\/+$/, '');
+      refererOrigin = new URL(refererHeader.trim()).origin.replace(/\/+$/, '').toLowerCase();
     } catch {
       throw new AppError(403, 'CSRF_ORIGIN_REJECTED', 'Malformed referer header');
     }
