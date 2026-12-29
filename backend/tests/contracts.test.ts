@@ -242,6 +242,34 @@ describe('TaskForge API & OpenAPI Contract Suite', () => {
 
     expect(missingFromOpenApi).toEqual([]);
     expect(staleInOpenApi).toEqual([]);
+
+    // Ensure every OpenAPI component schema declares required fields (except optional error.details).
+    for (const [schemaName, rawSchema] of Object.entries(openApiSpec.components.schemas)) {
+      const schema = rawSchema as { required?: readonly string[]; properties: Record<string, unknown> };
+      const propKeys = Object.keys(schema.properties).sort();
+      expect(schema.required, `OpenAPI schema ${schemaName} missing required[]`).toBeDefined();
+      expect([...(schema.required ?? [])].sort()).toEqual(propKeys);
+    }
+
+    // Verify key workflow endpoints define structured 200 response schemas.
+    const requiredResponsePaths = [
+      '/api/projects/{projectId}/dag/reconcile',
+      '/api/projects/{projectId}/jobs/claim',
+      '/api/projects/{projectId}/jobs/recover',
+      '/api/tasks/{taskId}/complete',
+      '/api/tasks/{taskId}/fail',
+    ] as const;
+    for (const routePath of requiredResponsePaths) {
+      const postOp = (
+        openApiSpec.paths[routePath].post as {
+          responses: Record<string, { content?: Record<string, { schema?: { required?: readonly string[] } }> }>;
+        }
+      );
+      expect(
+        postOp.responses['200']?.content?.['application/json']?.schema?.required?.length,
+        `Missing 200 response schema on POST ${routePath}`
+      ).toBeGreaterThan(0);
+    }
   });
 
   it('returns strict frontend-matching payloads and hides internal fields across core flows', async () => {

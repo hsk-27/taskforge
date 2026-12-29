@@ -18,6 +18,7 @@ export const openApiSpec = {
     schemas: {
       ErrorResponse: {
         type: 'object',
+        required: ['error'],
         properties: {
           error: {
             type: 'object',
@@ -32,6 +33,7 @@ export const openApiSpec = {
       },
       User: {
         type: 'object',
+        required: ['id', 'name', 'email', 'role', 'createdAt'],
         properties: {
           id: { type: 'string' },
           name: { type: 'string' },
@@ -42,6 +44,7 @@ export const openApiSpec = {
       },
       ExecutionLog: {
         type: 'object',
+        required: ['timestamp', 'level', 'message'],
         properties: {
           timestamp: { type: 'string', format: 'date-time' },
           level: { type: 'string', enum: ['INFO', 'WARN', 'ERROR'] },
@@ -50,6 +53,23 @@ export const openApiSpec = {
       },
       Task: {
         type: 'object',
+        required: [
+          'id',
+          'projectId',
+          'title',
+          'description',
+          'status',
+          'priority',
+          'dependsOn',
+          'claimedBy',
+          'workerId',
+          'leaseExpiresAt',
+          'attempts',
+          'maxAttempts',
+          'executionLogs',
+          'createdAt',
+          'updatedAt',
+        ],
         properties: {
           id: { type: 'string' },
           projectId: { type: 'string' },
@@ -60,7 +80,7 @@ export const openApiSpec = {
             enum: ['PENDING', 'READY', 'RUNNING', 'COMPLETED', 'FAILED'],
           },
           priority: { type: 'integer', minimum: 1, maximum: 10 },
-          dependsOn: { type: 'array', items: { type: 'string' } },
+          dependsOn: { type: 'array', maxItems: 50, items: { type: 'string' } },
           claimedBy: { type: 'string', nullable: true },
           workerId: { type: 'string', nullable: true },
           leaseExpiresAt: { type: 'string', format: 'date-time', nullable: true },
@@ -76,6 +96,7 @@ export const openApiSpec = {
       },
       StatusCounts: {
         type: 'object',
+        required: ['PENDING', 'READY', 'RUNNING', 'COMPLETED', 'FAILED'],
         properties: {
           PENDING: { type: 'integer' },
           READY: { type: 'integer' },
@@ -86,6 +107,17 @@ export const openApiSpec = {
       },
       ProjectSummary: {
         type: 'object',
+        required: [
+          'id',
+          'name',
+          'description',
+          'ownerId',
+          'memberCount',
+          'currentUserRole',
+          'statusCounts',
+          'createdAt',
+          'updatedAt',
+        ],
         properties: {
           id: { type: 'string' },
           name: { type: 'string' },
@@ -100,6 +132,17 @@ export const openApiSpec = {
       },
       ProjectDetail: {
         type: 'object',
+        required: [
+          'id',
+          'name',
+          'description',
+          'ownerId',
+          'currentUserRole',
+          'members',
+          'statusCounts',
+          'createdAt',
+          'updatedAt',
+        ],
         properties: {
           id: { type: 'string' },
           name: { type: 'string' },
@@ -110,6 +153,7 @@ export const openApiSpec = {
             type: 'array',
             items: {
               type: 'object',
+              required: ['userId', 'name', 'email', 'role'],
               properties: {
                 userId: { type: 'string' },
                 name: { type: 'string' },
@@ -125,6 +169,20 @@ export const openApiSpec = {
       },
       DagNode: {
         type: 'object',
+        required: [
+          'id',
+          'title',
+          'description',
+          'status',
+          'priority',
+          'layer',
+          'dependsOn',
+          'attempts',
+          'maxAttempts',
+          'claimedBy',
+          'workerId',
+          'leaseExpiresAt',
+        ],
         properties: {
           id: { type: 'string' },
           title: { type: 'string' },
@@ -142,12 +200,14 @@ export const openApiSpec = {
       },
       DagResponse: {
         type: 'object',
+        required: ['nodes', 'edges', 'topologicalOrder', 'layers'],
         properties: {
           nodes: { type: 'array', items: { $ref: '#/components/schemas/DagNode' } },
           edges: {
             type: 'array',
             items: {
               type: 'object',
+              required: ['from', 'to'],
               properties: {
                 from: { type: 'string' },
                 to: { type: 'string' },
@@ -210,9 +270,9 @@ export const openApiSpec = {
                 type: 'object',
                 required: ['name', 'email', 'password'],
                 properties: {
-                  name: { type: 'string' },
-                  email: { type: 'string', format: 'email' },
-                  password: { type: 'string', minLength: 8 },
+                  name: { type: 'string', minLength: 2, maxLength: 80 },
+                  email: { type: 'string', format: 'email', maxLength: 160 },
+                  password: { type: 'string', minLength: 8, maxLength: 128 },
                   role: { type: 'string', enum: ['MEMBER', 'WORKER'], default: 'MEMBER' },
                 },
               },
@@ -241,7 +301,7 @@ export const openApiSpec = {
                 required: ['email', 'password'],
                 properties: {
                   email: { type: 'string', format: 'email' },
-                  password: { type: 'string' },
+                  password: { type: 'string', minLength: 1, maxLength: 128 },
                 },
               },
             },
@@ -452,11 +512,11 @@ export const openApiSpec = {
                 type: 'object',
                 required: ['title'],
                 properties: {
-                  title: { type: 'string' },
-                  description: { type: 'string' },
+                  title: { type: 'string', minLength: 1, maxLength: 160 },
+                  description: { type: 'string', maxLength: 1000 },
                   priority: { type: 'integer', minimum: 1, maximum: 10, default: 5 },
                   maxAttempts: { type: 'integer', minimum: 1, maximum: 10, default: 3 },
-                  dependsOn: { type: 'array', items: { type: 'string' } },
+                  dependsOn: { type: 'array', maxItems: 50, items: { type: 'string' } },
                 },
               },
             },
@@ -493,7 +553,20 @@ export const openApiSpec = {
         summary: 'Reconcile readiness for PENDING tasks from authoritative completed prerequisites',
         parameters: [{ name: 'projectId', in: 'path', required: true, schema: { type: 'string' } }],
         responses: {
-          '200': { description: 'Unlocked tasks list' },
+          '200': {
+            description: 'Unlocked tasks list',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['unlockedTasks'],
+                  properties: {
+                    unlockedTasks: { type: 'array', items: { $ref: '#/components/schemas/Task' } },
+                  },
+                },
+              },
+            },
+          },
           '403': { description: 'Not a project member' },
           '404': { description: 'Project not found' },
           '409': { description: 'Graph busy or project deleting' },
@@ -512,14 +585,25 @@ export const openApiSpec = {
                 type: 'object',
                 properties: {
                   leaseDurationMs: { type: 'integer', minimum: 1000, maximum: 3600000 },
-                  workerId: { type: 'string' },
+                  workerId: { type: 'string', minLength: 1, maxLength: 80 },
                 },
               },
             },
           },
         },
         responses: {
-          '200': { description: 'Task claimed atomically' },
+          '200': {
+            description: 'Task claimed atomically',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['task'],
+                  properties: { task: { $ref: '#/components/schemas/Task' } },
+                },
+              },
+            },
+          },
           '204': { description: 'No claimable tasks available' },
         },
       },
@@ -529,7 +613,23 @@ export const openApiSpec = {
         tags: ['Jobs'],
         summary: 'Sweep expired RUNNING leases with exhausted attempts to FAILED',
         parameters: [{ name: 'projectId', in: 'path', required: true, schema: { type: 'string' } }],
-        responses: { '200': { description: 'Recovery sweep summary' } },
+        responses: {
+          '200': {
+            description: 'Recovery sweep summary',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['failedCount', 'unlockedCount'],
+                  properties: {
+                    failedCount: { type: 'integer', minimum: 0 },
+                    unlockedCount: { type: 'integer', minimum: 0 },
+                  },
+                },
+              },
+            },
+          },
+        },
       },
     },
     '/api/tasks/{taskId}': {
@@ -550,11 +650,11 @@ export const openApiSpec = {
               schema: {
                 type: 'object',
                 properties: {
-                  title: { type: 'string' },
-                  description: { type: 'string' },
+                  title: { type: 'string', minLength: 1, maxLength: 160 },
+                  description: { type: 'string', maxLength: 1000 },
                   priority: { type: 'integer', minimum: 1, maximum: 10 },
                   maxAttempts: { type: 'integer', minimum: 1, maximum: 10 },
-                  dependsOn: { type: 'array', items: { type: 'string' } },
+                  dependsOn: { type: 'array', maxItems: 50, items: { type: 'string' } },
                 },
               },
             },
@@ -591,15 +691,29 @@ export const openApiSpec = {
               schema: {
                 type: 'object',
                 properties: {
-                  message: { type: 'string' },
-                  workerId: { type: 'string' },
+                  message: { type: 'string', minLength: 1, maxLength: 500 },
+                  workerId: { type: 'string', minLength: 1, maxLength: 80 },
                 },
               },
             },
           },
         },
         responses: {
-          '200': { description: 'Task completed and downstream tasks unlocked' },
+          '200': {
+            description: 'Task completed and downstream tasks unlocked',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['task', 'unlockedTasks'],
+                  properties: {
+                    task: { $ref: '#/components/schemas/Task' },
+                    unlockedTasks: { type: 'array', items: { $ref: '#/components/schemas/Task' } },
+                  },
+                },
+              },
+            },
+          },
           '403': { description: 'ADMIN or WORKER role required' },
           '404': { description: 'Task not found' },
           '409': { description: 'Lease expired, not owned, or task not RUNNING' },
@@ -617,15 +731,29 @@ export const openApiSpec = {
               schema: {
                 type: 'object',
                 properties: {
-                  message: { type: 'string' },
-                  workerId: { type: 'string' },
+                  message: { type: 'string', minLength: 1, maxLength: 500 },
+                  workerId: { type: 'string', minLength: 1, maxLength: 80 },
                 },
               },
             },
           },
         },
         responses: {
-          '200': { description: 'Task marked FAILED or re-queued to READY' },
+          '200': {
+            description: 'Task marked FAILED or re-queued to READY',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['task', 'requeued'],
+                  properties: {
+                    task: { $ref: '#/components/schemas/Task' },
+                    requeued: { type: 'boolean' },
+                  },
+                },
+              },
+            },
+          },
           '403': { description: 'ADMIN or WORKER role required' },
           '404': { description: 'Task not found' },
           '409': { description: 'Lease expired, not owned, or task not RUNNING' },
