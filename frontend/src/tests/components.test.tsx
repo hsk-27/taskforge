@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Layout } from '../components/Layout';
 import { LogsDrawer } from '../components/LogsDrawer';
 import { MembersPanel } from '../components/MembersPanel';
 import { ProjectSettingsModal } from '../components/ProjectSettingsModal';
@@ -551,6 +552,60 @@ describe('TaskForge Frontend Components', () => {
 
     resolveSubmit?.();
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
+  it('clamps zero lease TTL to 1s on blur and closes mobile nav on Escape', async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(null, { status: 204 })
+    );
+
+    const { unmount } = render(
+      <ToastProvider>
+        <WorkerSimulatorPanel
+          projectId="p-1"
+          runningNodes={[]}
+          currentUserRole="WORKER"
+          onRefresh={vi.fn().mockResolvedValue(undefined)}
+        />
+      </ToastProvider>
+    );
+
+    const ttlInput = screen.getByLabelText(/lease ttl/i);
+    await user.clear(ttlInput);
+    await user.type(ttlInput, '0');
+    await user.tab();
+    expect(ttlInput).toHaveValue(1);
+
+    await user.click(screen.getByRole('button', { name: /claim next job/i }));
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/projects/p-1/jobs/claim',
+        expect.objectContaining({
+          body: JSON.stringify({ workerId: 'worker-alpha', leaseDurationMs: 1000 }),
+        })
+      )
+    );
+    unmount();
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      jsonResponse({ accessToken: 'mem-token', user: DEMO_USER }, 200)
+    );
+    render(
+      <AuthProvider>
+        <MemoryRouter initialEntries={['/projects']}>
+          <Layout>
+            <div>Workspace body</div>
+          </Layout>
+        </MemoryRouter>
+      </AuthProvider>
+    );
+
+    const menuButton = await screen.findByRole('button', { name: /open navigation menu/i });
+    await user.click(menuButton);
+    expect(screen.getByRole('navigation', { name: /mobile navigation/i })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('navigation', { name: /mobile navigation/i })).not.toBeInTheDocument();
   });
 
   it('computes positive detour overflow when multiple skip-stage DAG edges stagger below canvas', () => {

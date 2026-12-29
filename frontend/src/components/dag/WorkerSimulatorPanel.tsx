@@ -52,7 +52,11 @@ export function WorkerSimulatorPanel({
   const [nowMs, setNowMs] = useState(() => getServerNowMs());
   const [observedTtlByTask, setObservedTtlByTask] = useState<Record<string, number>>({});
 
-  const leaseSeconds = Math.min(3600, Math.max(1, Math.round(Number(leaseSecondsText) || 30)));
+  const parsedLease = Number(leaseSecondsText);
+  const leaseSeconds =
+    leaseSecondsText.trim() !== '' && Number.isFinite(parsedLease)
+      ? Math.min(3600, Math.max(1, Math.round(parsedLease)))
+      : 30;
   const canRunWorker = currentUserRole === 'ADMIN' || currentUserRole === 'WORKER';
 
   useEffect(() => {
@@ -65,13 +69,18 @@ export function WorkerSimulatorPanel({
   }, [runningNodes.length]);
 
   useEffect(() => {
-    if (runningNodes.length === 0) {
-      return;
-    }
+    const activeIds = new Set(runningNodes.map((n) => n.id));
     const now = getServerNowMs();
     setObservedTtlByTask((prev) => {
       let changed = false;
-      const next = { ...prev };
+      const next: Record<string, number> = {};
+      for (const [id, ttl] of Object.entries(prev)) {
+        if (activeIds.has(id)) {
+          next[id] = ttl;
+        } else {
+          changed = true;
+        }
+      }
       for (const node of runningNodes) {
         if (!node.leaseExpiresAt) {
           continue;
