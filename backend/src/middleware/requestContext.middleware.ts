@@ -10,12 +10,12 @@ declare global {
   }
 }
 
+const SAFE_REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+
 export function requestContext(req: Request, res: Response, next: NextFunction): void {
   const incoming = req.headers['x-request-id'];
-  const requestId =
-    typeof incoming === 'string' && incoming.trim().length > 0 && incoming.length <= 128
-      ? incoming.trim()
-      : randomUUID();
+  const candidate = typeof incoming === 'string' ? incoming.trim() : '';
+  const requestId = SAFE_REQUEST_ID_PATTERN.test(candidate) ? candidate : randomUUID();
 
   req.requestId = requestId;
   res.setHeader('X-Request-Id', requestId);

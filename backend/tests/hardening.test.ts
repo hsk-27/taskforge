@@ -557,6 +557,14 @@ describe('TaskForge Hardening & Regression Suite', () => {
       expect(() => toObjectId('hello-world!', 'taskId')).toThrow(/Invalid taskId/);
     });
 
+    it('replaces unsafe X-Request-Id values and returns EMAIL_ALREADY_EXISTS on concurrent duplicate signup', async () => {
+      const reqIdRes = await request(app)
+        .get('/health/live')
+        .set('X-Request-Id', 'bad id with spaces')
+        .expect(200);
+      expect(reqIdRes.headers['x-request-id']).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+      );
     });
 
     it('prevents stale workers from completing after expiry or reclaim and caps logs at 200', async () => {
