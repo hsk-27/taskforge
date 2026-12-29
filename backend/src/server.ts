@@ -33,10 +33,16 @@ async function bootstrap(): Promise<void> {
     forceTimer.unref();
 
     server.close(async () => {
-      await disconnectDatabase();
-      clearTimeout(forceTimer);
-      logger.info('server_shutdown_complete');
-      process.exit(0);
+      try {
+        await disconnectDatabase();
+        clearTimeout(forceTimer);
+        logger.info('server_shutdown_complete');
+        process.exit(0);
+      } catch (err: unknown) {
+        clearTimeout(forceTimer);
+        logger.error('server_shutdown_error', { error: err });
+        process.exit(1);
+      }
     });
   };
 
