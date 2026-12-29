@@ -21,6 +21,7 @@ import {
   validateDependencies,
 } from '../src/services/dag.service.js';
 import { REFRESH_COOKIE_NAME } from '../src/utils/cookies.js';
+import { verifyAccessToken } from '../src/utils/jwt.js';
 import { assertSafeSeedEnvironment } from '../src/utils/seedGuard.js';
 import * as taskService from '../src/services/task.service.js';
 
@@ -544,6 +545,13 @@ describe('TaskForge Hardening & Regression Suite', () => {
         .set('Origin', 'HTTP://LOCALHOST:5173/')
         .expect(200);
       expect(mixedCaseOrigin.body.accessToken).toBeTruthy();
+
+      const hs512Token = jwt.sign(
+        { sub: '507f1f77bcf86cd799439011', email: 'alg@test.local', role: 'MEMBER', type: 'access' },
+        process.env.JWT_ACCESS_SECRET as string,
+        { algorithm: 'HS512', expiresIn: '5m' }
+      );
+      expect(() => verifyAccessToken(hs512Token)).toThrow(/Invalid access token/i);
 
     });
 

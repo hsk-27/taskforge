@@ -38,7 +38,7 @@ function verifyToken(
   label: string
 ): TokenPayload {
   try {
-    const decoded = jwt.verify(token, secret);
+    const decoded = jwt.verify(token, secret, { algorithms: ['HS256'] });
     return parseTokenPayload(decoded, expectedType);
   } catch (err) {
     if (err instanceof AppError) {
