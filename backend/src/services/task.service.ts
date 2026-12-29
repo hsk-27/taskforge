@@ -1,4 +1,5 @@
 import { env } from '../config/env.js';
+import { Project } from '../models/project.model.js';
 import {
   Task,
   type IExecutionLog,
@@ -166,6 +167,25 @@ export async function createTask(
           },
         ],
       });
+
+      // Compensate if the graph lock expired or project deletion started during insert.
+      const stillOwned = await Project.exists({
+        _id: projectOid,
+        deleting: { $ne: true },
+        'graphLock.token': ctx.token,
+      });
+      if (!stillOwned) {
+        await Task.deleteOne({ _id: task._id, projectId: projectOid });
+        const exists = await Project.exists({ _id: projectOid });
+        if (!exists) {
+          throw new AppError(404, 'PROJECT_NOT_FOUND', 'Project not found');
+        }
+        throw new AppError(
+          409,
+          'GRAPH_LOCK_EXPIRED',
+          'Project lock expired or deletion started during task creation; please retry'
+        );
+      }
 
       return toTaskView(task);
     },

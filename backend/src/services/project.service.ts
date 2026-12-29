@@ -265,6 +265,14 @@ export async function deleteProject(projectId: string, userId: string): Promise<
         { returnDocument: 'after' }
       );
       if (!marked) {
+        const stillExists = await Project.exists({ _id: project._id });
+        if (stillExists) {
+          throw new AppError(
+            409,
+            'GRAPH_LOCK_EXPIRED',
+            'Graph operation exceeded its lease window; please retry'
+          );
+        }
         throw new AppError(404, 'PROJECT_NOT_FOUND', 'Project not found');
       }
 
@@ -272,7 +280,21 @@ export async function deleteProject(projectId: string, userId: string): Promise<
       await Task.deleteMany({ projectId: project._id });
 
       ctx.assertStillHeld();
-      await Project.deleteOne({ _id: project._id, deleting: true });
+      const deletedProject = await Project.deleteOne({
+        _id: project._id,
+        deleting: true,
+        'graphLock.token': ctx.token,
+      });
+      if (deletedProject.deletedCount === 0) {
+        const stillExists = await Project.exists({ _id: project._id });
+        if (stillExists) {
+          throw new AppError(
+            409,
+            'GRAPH_LOCK_EXPIRED',
+            'Graph operation exceeded its lease window; please retry'
+          );
+        }
+      }
     },
     { allowDeleting: true, keepLockOnSuccess: true }
   );

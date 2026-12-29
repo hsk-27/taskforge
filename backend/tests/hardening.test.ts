@@ -25,6 +25,7 @@ import { verifyAccessToken } from '../src/utils/jwt.js';
 import { logger } from '../src/utils/logger.js';
 import { toObjectId } from '../src/utils/objectId.js';
 import { assertSafeSeedEnvironment } from '../src/utils/seedGuard.js';
+import * as projectService from '../src/services/project.service.js';
 import * as taskService from '../src/services/task.service.js';
 
 function getCookiePair(setCookieHeader: string | string[] | undefined): string {
@@ -581,6 +582,34 @@ describe('TaskForge Hardening & Regression Suite', () => {
       expect(conflict.body.error.details).toBeUndefined();
     });
 
+    it('returns 409 GRAPH_LOCK_EXPIRED when deleteProject loses its lock while project still exists', async () => {
+      const { projectId } = await setupProject();
+      const me = await User.findOne({ email: 'admin@test.local' }).lean();
+      const ownerId = me!._id.toString();
+
+      const originalFindOneAndUpdate = Project.findOneAndUpdate.bind(Project);
+      let calls = 0;
+      const spy = vi.spyOn(Project, 'findOneAndUpdate').mockImplementation(
+        ((...args: Parameters<typeof originalFindOneAndUpdate>) => {
+          calls += 1;
+          if (calls === 2) {
+            // Simulate lock expiring/stolen before the deleting: true write runs.
+            return Promise.resolve(null);
+          }
+          return originalFindOneAndUpdate(...args);
+        }) as unknown as typeof Project.findOneAndUpdate
+      );
+      try {
+        await expect(projectService.deleteProject(projectId, ownerId)).rejects.toMatchObject({
+          statusCode: 409,
+          code: 'GRAPH_LOCK_EXPIRED',
+        });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(await Project.exists({ _id: projectId })).toBeTruthy();
+    });
+
     it('preserves Error.code in structured logs and compensates orphaned createTask when lock is lost', async () => {
       const prevLevel = env.LOG_LEVEL;
       const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -598,6 +627,49 @@ describe('TaskForge Hardening & Regression Suite', () => {
         env.LOG_LEVEL = prevLevel;
       }
 
+      const { projectId } = await setupProject();
+      const me = await User.findOne({ email: 'admin@test.local' }).lean();
+      const ownerId = me!._id.toString();
+
+      // Simulate graph lock being stolen right as Task.create executes.
+      const originalCreate = Task.create.bind(Task);
+      const createSpy = vi.spyOn(Task, 'create').mockImplementationOnce(
+        (async (...args: Parameters<typeof originalCreate>) => {
+          const doc = await originalCreate(...args);
+          await Project.updateOne({ _id: projectId }, { $set: { graphLock: { token: 'stolen', expiresAt: new Date(Date.now() + 10_000) } } });
+          return doc;
+        }) as unknown as typeof Task.create
+      );
+      try {
+        await expect(
+          taskService.createTask(projectId, ownerId, {
+            title: 'Orphan Attempt',
+            description: '',
+            priority: 5,
+            maxAttempts: 3,
+            dependsOn: [],
+          })
+        ).rejects.toMatchObject({ statusCode: 409, code: 'GRAPH_LOCK_EXPIRED' });
+      } finally {
+        createSpy.mockRestore();
+      }
+      expect(await Task.countDocuments({ projectId, title: 'Orphan Attempt' })).toBe(0);
+
+      // Clear stolen lock, then simulate lock lost right before deleteProject's final Project.deleteOne.
+      await Project.updateOne({ _id: projectId }, { $set: { graphLock: null, deleting: false } });
+      const deleteSpy = vi.spyOn(Project, 'deleteOne').mockResolvedValueOnce({
+        acknowledged: true,
+        deletedCount: 0,
+      });
+      try {
+        await expect(projectService.deleteProject(projectId, ownerId)).rejects.toMatchObject({
+          statusCode: 409,
+          code: 'GRAPH_LOCK_EXPIRED',
+        });
+      } finally {
+        deleteSpy.mockRestore();
+      }
+      expect(await Project.exists({ _id: projectId })).toBeTruthy();
     });
 
     it('prevents stale workers from completing after expiry or reclaim and caps logs at 200', async () => {
