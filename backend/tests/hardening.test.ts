@@ -1043,6 +1043,16 @@ describe('TaskForge Hardening & Regression Suite', () => {
       const dag = buildDagView(docs);
       expect(dag.topologicalOrder).toEqual([root, high, low, leaf]);
       expect(dag.layers).toEqual([[root], [high, low], [leaf]]);
+
+      // Identical priority and createdAt must still produce deterministic _id order.
+      const sameTime = new Date('2026-12-29T00:00:00.000Z');
+      const [tieA, tieB] = await Promise.all([
+        Task.create({ projectId, title: 'Tie A', status: 'READY', priority: 5, createdAt: sameTime, updatedAt: sameTime }),
+        Task.create({ projectId, title: 'Tie B', status: 'READY', priority: 5, createdAt: sameTime, updatedAt: sameTime }),
+      ]);
+      const expectedTie = [tieA._id.toString(), tieB._id.toString()].sort((a, b) => a.localeCompare(b));
+      expect(buildDagView([tieB, tieA]).topologicalOrder).toEqual(expectedTie);
+      expect(buildDagView([tieA, tieB]).topologicalOrder).toEqual(expectedTie);
     });
   });
 

@@ -225,7 +225,11 @@ export function buildDagView(tasks: TaskDocument[]): DagView {
     if (b.priority !== a.priority) {
       return b.priority - a.priority;
     }
-    return a.createdAt.getTime() - b.createdAt.getTime();
+    const timeDiff = a.createdAt.getTime() - b.createdAt.getTime();
+    if (timeDiff !== 0) {
+      return timeDiff;
+    }
+    return aId.localeCompare(bId);
   };
 
   const layerById = new Map<string, number>();
