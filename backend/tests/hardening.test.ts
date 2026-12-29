@@ -159,6 +159,21 @@ describe('TaskForge Hardening & Regression Suite', () => {
       expect(() => assertSafeSeedEnvironment('development')).not.toThrow();
       expect(() => assertSafeSeedEnvironment('test')).not.toThrow();
     });
+
+    it('rejects malformed JWT expiration durations at startup', () => {
+      const base = {
+        NODE_ENV: 'development',
+        MONGODB_URI: 'mongodb://localhost:27017/taskforge',
+        JWT_ACCESS_SECRET: 'change-me-access-secret-minimum-32-chars',
+        JWT_REFRESH_SECRET: 'change-me-refresh-secret-minimum-32-chars',
+      };
+      expect(() => validateEnv({ ...base, JWT_ACCESS_EXPIRES_IN: 'not-a-duration' })).toThrow(
+        /JWT_ACCESS_EXPIRES_IN/
+      );
+      expect(() => validateEnv({ ...base, JWT_REFRESH_EXPIRES_IN: '7w' })).toThrow(
+        /JWT_REFRESH_EXPIRES_IN/
+      );
+    });
   });
 
   describe('P0 — DAG mutation concurrency', () => {

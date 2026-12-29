@@ -78,8 +78,16 @@ const rawEnvSchema = z
     JWT_REFRESH_SECRET: z
       .string()
       .min(32, 'JWT_REFRESH_SECRET must be at least 32 characters'),
-    JWT_ACCESS_EXPIRES_IN: z.string().min(1).default('15m'),
-    JWT_REFRESH_EXPIRES_IN: z.string().min(1).default('7d'),
+    JWT_ACCESS_EXPIRES_IN: z
+      .string()
+      .trim()
+      .regex(/^\d+[smhd]$/, 'JWT_ACCESS_EXPIRES_IN must be a duration like "15m", "1h", or "7d"')
+      .default('15m'),
+    JWT_REFRESH_EXPIRES_IN: z
+      .string()
+      .trim()
+      .regex(/^\d+[smhd]$/, 'JWT_REFRESH_EXPIRES_IN must be a duration like "15m", "1h", or "7d"')
+      .default('7d'),
     CORS_ORIGIN: z.string().default('http://localhost:5173'),
     DEFAULT_LEASE_DURATION_MS: z.coerce.number().int().min(1000).max(3_600_000).default(30_000),
     COOKIE_SECURE: z.string().optional(),
