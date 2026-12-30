@@ -26,12 +26,13 @@ Strict flat flow: `src/routes` → `src/controllers` → `src/services` → `src
   - `{ projectId: 1, status: 1, needsUnlock: 1 }` (unlock crash recovery)
 
 ## Core Correctness & Security Invariants
-- **DAG mutation safety**: `withProjectGraphLock` acquires an expiring MongoDB lease (`10s` TTL, released strictly by owner token; release failures logged via `logger.warn`) before topology edits, readiness reconciliation, or deletion. Safe across multiple backend instances without replica-set transactions.
+- **DAG mutation safety**: `withProjectGraphLock` acquires an expiring MongoDB lease (`10s` TTL, released strictly by owner token; release failures logged via `logger.warn`) before topology edits, readiness reconciliation, or deletion. `createTask` verifies lock ownership post-insert and deletes the task on lock loss/deletion race. Safe across multiple backend instances without replica-set transactions.
 - **Graph bounds**: Iterative 3-color DFS enforces `MAX_TASKS_PER_PROJECT = 500`, `MAX_DEPS_PER_TASK = 50`, `MAX_GRAPH_DEPTH = 200`.
 - **Unlock recovery**: Completing a task sets `needsUnlock: true` atomically. `reconcileProjectReadiness` promotes `PENDING → READY` under the graph lock and clears `needsUnlock` only on IDs observed during that pass.
 - **Atomic claiming & lease guards**: Single `Task.findOneAndUpdate` claims `READY` or expired `RUNNING` (`attempts < maxAttempts`). `completeTask` and `failTask` verify `status`, `claimedBy`, `workerId`, `leaseExpiresAt >= now`, and `attempts`; `failTask` also guards `maxAttempts` against concurrent lowering.
-- **Recoverable deletion**: `deleteProject` sets `deleting: true` under the lock (blocking writes with `409 PROJECT_DELETING`), deletes tasks, then deletes the project. Retrying completes interrupted deletes.
-- **Auth & sessions**: Access JWT lives in memory only; refresh JWT lives in `HttpOnly`, `SameSite=Lax`, `Path=/api/auth` cookie (`Secure` defaults `true` in production). Failed `401` refreshes clear stale cookies. Unknown-email logins run dummy `bcrypt.compare`.
+- **Recoverable deletion**: `deleteProject` sets `deleting: true` under the lock (blocking writes with `409 PROJECT_DELETING`), deletes tasks, then deletes the project strictly conditioned on `graphLock.token`. Retrying completes interrupted deletes.
+- **Auth & sessions**: Access JWT lives in memory only; refresh JWT lives in `HttpOnly`, `SameSite=Lax`, `Path=/api/auth` cookie (`Secure` defaults `true` in production). Definitively invalid/expired refresh tokens (`INVALID_REFRESH_TOKEN`, `REFRESH_TOKEN_EXPIRED`, `INVALID_TOKEN`) clear the cookie; `REFRESH_TOKEN_REVOKED` preserves it so a losing tab in a concurrent refresh does not wipe the winning tab's rotated cookie. Unknown-email logins run dummy `bcrypt.compare`. JWT verification pins `HS256`, and startup fails closed on invalid `JWT_*_EXPIRES_IN` durations.
+- **Proxy & header safety**: `docker-compose.yml` binds the backend port to `127.0.0.1` by default (`BACKEND_BIND_HOST`) so callers cannot bypass Nginx to spoof `X-Forwarded-For`. `X-Request-Id` accepts only `/^[A-Za-z0-9._:-]{1,128}$/`. Structured logs redact secrets and preserve `Error.code` without stack traces.
 
 ## Frontend Structure
 - `src/context/AuthContext.tsx`: session state with `sessionEpochRef` race guard and `BroadcastChannel` cross-tab sign-out.
