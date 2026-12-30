@@ -1,5 +1,6 @@
 import { Types } from 'mongoose';
 import { Project, type ProjectDocument } from '../models/project.model.js';
+import { Report } from '../models/report.model.js';
 import { Task, type TaskStatus } from '../models/task.model.js';
 import { User, type Role } from '../models/user.model.js';
 import { AppError } from '../utils/errors.js';
@@ -277,7 +278,10 @@ export async function deleteProject(projectId: string, userId: string): Promise<
       }
 
       ctx.assertStillHeld();
-      await Task.deleteMany({ projectId: project._id });
+      await Promise.all([
+        Task.deleteMany({ projectId: project._id }),
+        Report.deleteMany({ projectId: project._id }),
+      ]);
 
       ctx.assertStillHeld();
       const deletedProject = await Project.deleteOne({
