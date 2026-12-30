@@ -48,8 +48,16 @@ node scripts/verify.mjs
 ```
 Executes backend strict typecheck (`--noUnusedLocals --noUnusedParameters`), build, Vitest integration/hardening/contract suites, production JWT/seed fail-closed checks, frontend strict typecheck, component tests, Vite build, zero-`any`/`window.confirm` scan, and production bundle credential scan.
 
-## Known Limitations
-- In-memory rate limiters are per Node.js process (capped at `10,000` entries); use gateway-level limiting when scaling horizontally.
-- Simultaneous refresh across two browser tabs allows one winner under single-use rotation.
-- ESLint and Playwright E2E are not installed; browser verification uses the live container stack.
-- No LLM integrations exist (LLM evals not applicable).
+## Known Limitations & Open Advisories
+- **Backend npm audit (major upgrades deferred intentionally):** `npm audit` reports 8 advisories in `backend/` (3 in runtime deps, 5 dev-only; `frontend/` reports 0). All require SemVer major upgrades not applied automatically to avoid breaking changes:
+  - `mongoose@8.24.15` → `9.13.7` (runtime, via `mongodb` driver: `GHSA-qmhq-mh7j-xr7c` SRV validation, `GHSA-77w5-j825-v4qm` timeout reply leak, `GHSA-c5cf-gf4q-92vj` OIDC `ALLOWED_HOSTS`). *Exposure note:* TaskForge uses direct `mongodb://` URIs without SRV or OIDC.
+  - `zod@3.25.76` → `4.6.7` (runtime: `GHSA-mrhx-c7xc-m3w5` memory exhaustion on oversized collections). *Mitigation:* Express JSON body limit is `256kb` and `dependsOn` is capped at `50`.
+  - `mongodb-memory-server@10.4.3` → `12.1.0` (dev-only, transitive `mongodb`).
+  - `vitest@3.2.7` → `5.1.2` (dev-only, via `tinypool` `GHSA-5gmw-xhrv-c9v3`/`GHSA-85c8-ppgw-ccpr` and `@vitest/mocker` `GHSA-82fw-gwwq-j7x9`/`GHSA-qxg6-89mg-rqv8`).
+- **Standalone MongoDB 7 topology:** Multi-document transactions require a replica set. TaskForge intentionally runs standalone MongoDB 7 and relies on `graphLock`, post-insert compensation, `needsUnlock`, and `deleting: true`.
+- **In-memory rate limiting:** Per Node.js process (capped at `10,000` entries, IPv6 `/64`-grouped, fail-closed when all buckets are throttled). Add gateway/edge limiting for horizontal scaling (Redis excluded by design).
+- **Auth CSRF & revoked-cookie tradeoffs:**
+  - `verifyCookieOrigin` rejects `Sec-Fetch-Site: cross-site` and disallowed `Origin`/`Referer`, while intentionally allowing requests with neither `Origin` nor `Referer` for non-browser CLI/API clients.
+  - `POST /api/auth/refresh` intentionally retains the cookie on `REFRESH_TOKEN_REVOKED` to avoid wiping a concurrent tab's rotated cookie. Browsers without `navigator.locks` may still hit a 1-winner race under simultaneous reload.
+- **Tooling deferred:** ESLint and Playwright E2E are not installed (avoiding extra dependencies and browser binaries).
+- **LLM evals:** Not applicable (no LLM integrations exist).
