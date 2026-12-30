@@ -9,5 +9,6 @@ export default defineConfig({
     globals: false,
     setupFiles: ['./src/tests/setup.ts'],
     clearMocks: true,
+    exclude: ['e2e/**', 'node_modules/**', 'dist/**'],
   },
 });
