@@ -84,7 +84,7 @@ export function ProjectsPage() {
     let failed = 0;
     for (const p of projects) {
       const c = p.statusCounts;
-      tasks += c.PENDING + c.READY + c.RUNNING + c.COMPLETED + c.FAILED;
+      tasks += c.PENDING + c.READY + c.RUNNING + c.COMPLETED + c.FAILED + c.BLOCKED;
       ready += c.READY;
       running += c.RUNNING;
       completed += c.COMPLETED;
@@ -344,7 +344,12 @@ export function ProjectsPage() {
           {filteredProjects.map((project) => {
             const counts = project.statusCounts;
             const total =
-              counts.PENDING + counts.READY + counts.RUNNING + counts.COMPLETED + counts.FAILED;
+              counts.PENDING +
+              counts.READY +
+              counts.RUNNING +
+              counts.COMPLETED +
+              counts.FAILED +
+              counts.BLOCKED;
             const completedPct = total > 0 ? Math.round((counts.COMPLETED / total) * 100) : 0;
 
             return (
@@ -385,6 +390,11 @@ export function ProjectsPage() {
                     {counts.FAILED > 0 && (
                       <span className="tnum font-semibold text-status-failed-fg">
                         {counts.FAILED} failed
+                      </span>
+                    )}
+                    {counts.BLOCKED > 0 && (
+                      <span className="tnum font-semibold text-status-blocked-fg">
+                        {counts.BLOCKED} blocked
                       </span>
                     )}
                   </div>

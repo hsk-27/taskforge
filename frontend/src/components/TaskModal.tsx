@@ -1,7 +1,7 @@
-import { AlertCircle, Search, X } from 'lucide-react';
+import { AlertCircle, ChevronDown, Search, X } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ApiError } from '../lib/api';
-import type { TaskItem } from '../types/api';
+import type { HandlerMetadata, TaskItem } from '../types/api';
 import { StatusBadge } from './StatusBadge';
 import { useDialogFocus } from './ui/useDialogFocus';
 
@@ -11,12 +11,16 @@ export interface TaskFormPayload {
   priority: number;
   maxAttempts: number;
   dependsOn?: string[];
+  handlerType?: string | null;
+  inputPayload?: Record<string, unknown> | null;
 }
 
 interface TaskModalProps {
   open: boolean;
   editingTask: TaskItem | null;
   availableTasks: TaskItem[];
+  handlers: HandlerMetadata[];
+  handlersError?: string | null;
   onClose: () => void;
   onSubmit: (payload: TaskFormPayload, taskId?: string) => Promise<void>;
 }
@@ -37,10 +41,34 @@ function formatApiError(err: ApiError, titlesById: Map<string, string>): string 
       return `Cycle detected: ${cycleLabels.join(' → ')}`;
     }
   }
+  if (err.code === 'INVALID_HANDLER_INPUT' && Array.isArray(err.details) && err.details.length > 0) {
+    const detailsText = err.details
+      .map((item) => {
+        if (item && typeof item === 'object' && 'path' in item && 'message' in item) {
+          const p = String((item as { path?: unknown }).path ?? '');
+          const m = String((item as { message?: unknown }).message ?? '');
+          return p ? `${p}: ${m}` : m;
+        }
+        return '';
+      })
+      .filter(Boolean)
+      .join('; ');
+    if (detailsText) {
+      return `${err.message} (${detailsText})`;
+    }
+  }
   return err.message;
 }
 
-export function TaskModal({ open, editingTask, availableTasks, onClose, onSubmit }: TaskModalProps) {
+export function TaskModal({
+  open,
+  editingTask,
+  availableTasks,
+  handlers,
+  handlersError = null,
+  onClose,
+  onSubmit,
+}: TaskModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const titleHeadingId = useId();
@@ -48,6 +76,8 @@ export function TaskModal({ open, editingTask, availableTasks, onClose, onSubmit
   const descFieldId = useId();
   const priorityFieldId = useId();
   const attemptsFieldId = useId();
+  const handlerFieldId = useId();
+  const payloadFieldId = useId();
   const depSearchId = useId();
 
   const [title, setTitle] = useState('');
@@ -55,6 +85,8 @@ export function TaskModal({ open, editingTask, availableTasks, onClose, onSubmit
   const [priority, setPriority] = useState(5);
   const [maxAttemptsInput, setMaxAttemptsInput] = useState('3');
   const [dependsOn, setDependsOn] = useState<string[]>([]);
+  const [handlerType, setHandlerType] = useState<string>('');
+  const [payloadText, setPayloadText] = useState('{}');
   const [depSearch, setDepSearch] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -79,12 +111,20 @@ export function TaskModal({ open, editingTask, availableTasks, onClose, onSubmit
       setPriority(editingTask.priority);
       setMaxAttemptsInput(String(editingTask.maxAttempts));
       setDependsOn(editingTask.dependsOn);
+      setHandlerType(editingTask.handlerType ?? '');
+      setPayloadText(
+        editingTask.handlerType
+          ? JSON.stringify(editingTask.inputPayload ?? {}, null, 2)
+          : '{}'
+      );
     } else {
       setTitle('');
       setDescription('');
       setPriority(5);
       setMaxAttemptsInput('3');
       setDependsOn([]);
+      setHandlerType('');
+      setPayloadText('{}');
     }
   }, [open, editingTask]);
 
@@ -101,6 +141,11 @@ export function TaskModal({ open, editingTask, availableTasks, onClose, onSubmit
     return candidateDeps.filter((t) => t.title.toLowerCase().includes(query));
   }, [candidateDeps, depSearch]);
 
+  const selectedHandlerMeta = useMemo(
+    () => handlers.find((h) => h.type === handlerType) ?? null,
+    [handlers, handlerType]
+  );
+
   if (!open) {
     return null;
   }
@@ -116,9 +161,37 @@ export function TaskModal({ open, editingTask, availableTasks, onClose, onSubmit
     );
   };
 
+  const handleHandlerChange = (nextType: string) => {
+    setHandlerType(nextType);
+    if (!nextType) {
+      setPayloadText('{}');
+      return;
+    }
+    const meta = handlers.find((h) => h.type === nextType);
+    if (meta) {
+      setPayloadText(JSON.stringify(meta.defaultInput, null, 2));
+    }
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    let parsedPayload: Record<string, unknown> | null = null;
+    if (!dependenciesLocked && handlerType) {
+      try {
+        const parsed: unknown = JSON.parse(payloadText.trim() || '{}');
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          setError('Handler input payload must be a JSON object (e.g., {"label": "step"}).');
+          return;
+        }
+        parsedPayload = parsed as Record<string, unknown>;
+      } catch {
+        setError('Handler input payload is not valid JSON.');
+        return;
+      }
+    }
+
     setSubmitting(true);
     try {
       const parsedAttempts = Number(maxAttemptsInput);
@@ -132,6 +205,8 @@ export function TaskModal({ open, editingTask, availableTasks, onClose, onSubmit
       };
       if (!dependenciesLocked) {
         payload.dependsOn = dependsOn;
+        payload.handlerType = handlerType || null;
+        payload.inputPayload = handlerType ? parsedPayload : null;
       }
       await onSubmit(payload, editingTask?.id);
       onClose();
@@ -167,8 +242,8 @@ export function TaskModal({ open, editingTask, availableTasks, onClose, onSubmit
             </h2>
             <p className="mt-0.5 text-xs text-ink-muted">
               {editingTask
-                ? 'Update task metadata, execution limits, or prerequisites.'
-                : 'Define execution priority and any prerequisite tasks that must finish first.'}
+                ? 'Update task metadata, execution handler, limits, or prerequisites.'
+                : 'Assign an execution handler, priority, and prerequisite tasks.'}
             </p>
           </div>
           <button
@@ -205,7 +280,7 @@ export function TaskModal({ open, editingTask, availableTasks, onClose, onSubmit
                 required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g., Run integration tests"
+                placeholder="e.g., Capture Project Snapshot"
                 className="min-h-[44px] w-full rounded-[6px] border border-line-strong bg-surface px-3 text-sm text-ink placeholder:text-ink-muted/70 transition focus:border-accent focus:outline-none sm:min-h-[40px]"
               />
             </div>
@@ -222,6 +297,75 @@ export function TaskModal({ open, editingTask, availableTasks, onClose, onSubmit
                 placeholder="Execution notes, artifacts, or verification steps"
                 className="w-full rounded-[6px] border border-line-strong bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-muted/70 transition focus:border-accent focus:outline-none"
               />
+            </div>
+
+            <div className="space-y-3 rounded-[8px] border border-line bg-surface-subtle p-3.5">
+              <div>
+                <label
+                  htmlFor={handlerFieldId}
+                  className="mb-1.5 block text-xs font-semibold text-ink"
+                >
+                  Execution Handler
+                </label>
+                <div className="relative">
+                  <select
+                    id={handlerFieldId}
+                    disabled={dependenciesLocked}
+                    value={handlerType}
+                    onChange={(e) => handleHandlerChange(e.target.value)}
+                    className="tf-select h-[40px] w-full rounded-[6px] border border-line-strong bg-surface pr-8 pl-3 text-xs leading-[38px] font-medium text-ink focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    <option value="">Planning only (no background worker handler)</option>
+                    {handlers.map((h) => (
+                      <option key={h.type} value={h.type}>
+                        {h.label} ({h.type})
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown
+                    className="pointer-events-none absolute top-1/2 right-2.5 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted"
+                    aria-hidden="true"
+                  />
+                </div>
+                {handlersError && (
+                  <p className="mt-1.5 text-[11px] text-status-failed-fg">
+                    Could not load registered handlers: {handlersError}
+                  </p>
+                )}
+                {selectedHandlerMeta && (
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-ink-muted">
+                    {selectedHandlerMeta.description}
+                  </p>
+                )}
+                {!handlerType && !handlersError && (
+                  <p className="mt-1.5 text-[11px] text-ink-muted">
+                    Planning-only tasks are ignored by standalone background workers.
+                  </p>
+                )}
+              </div>
+
+              {handlerType && (
+                <div>
+                  <label
+                    htmlFor={payloadFieldId}
+                    className="mb-1.5 block text-xs font-semibold text-ink"
+                  >
+                    Input Payload (JSON)
+                  </label>
+                  <textarea
+                    id={payloadFieldId}
+                    rows={4}
+                    disabled={dependenciesLocked}
+                    value={payloadText}
+                    onChange={(e) => setPayloadText(e.target.value)}
+                    spellCheck={false}
+                    className="tf-scroll w-full rounded-[6px] border border-line-strong bg-surface px-3 py-2 font-mono text-xs text-ink focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                  />
+                  <p className="mt-1 text-[11px] text-ink-muted">
+                    Validated strictly against the handler Zod schema on save and execution.
+                  </p>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -283,8 +427,9 @@ export function TaskModal({ open, editingTask, availableTasks, onClose, onSubmit
 
               {dependenciesLocked ? (
                 <p className="rounded-[7px] border border-status-running-line bg-status-running-bg px-3.5 py-2.5 text-xs leading-relaxed text-status-running-fg">
-                  Prerequisites cannot be modified while a task is {editingTask.status}. Title,
-                  description, priority, and max attempts can still be updated.
+                  Handler config and prerequisites cannot be modified while a task is{' '}
+                  {editingTask.status}. Title, description, priority, and max attempts can still be
+                  updated.
                 </p>
               ) : candidateDeps.length === 0 ? (
                 <p className="rounded-[7px] border border-dashed border-line-strong bg-surface-subtle px-3.5 py-3 text-xs text-ink-muted">

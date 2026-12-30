@@ -5,6 +5,7 @@ const SEGMENTS: Array<{ key: TaskStatus; label: string; colorClass: string }> = 
   { key: 'RUNNING', label: 'Running', colorClass: 'bg-status-running-bar' },
   { key: 'READY', label: 'Ready', colorClass: 'bg-status-ready-bar' },
   { key: 'FAILED', label: 'Failed', colorClass: 'bg-status-failed-bar' },
+  { key: 'BLOCKED', label: 'Blocked', colorClass: 'bg-status-blocked-bar' },
   { key: 'PENDING', label: 'Pending', colorClass: 'bg-status-pending-bar' },
 ];
 
@@ -15,7 +16,12 @@ interface StatusSegmentBarProps {
 
 export function StatusSegmentBar({ counts, heightClass = 'h-2' }: StatusSegmentBarProps) {
   const total =
-    counts.COMPLETED + counts.RUNNING + counts.READY + counts.FAILED + counts.PENDING;
+    counts.COMPLETED +
+    counts.RUNNING +
+    counts.READY +
+    counts.FAILED +
+    counts.BLOCKED +
+    counts.PENDING;
   const summaryText =
     total === 0
       ? 'No tasks in pipeline'

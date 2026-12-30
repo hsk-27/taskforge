@@ -1,4 +1,4 @@
-import { CheckCircle2, CircleDashed, CircleDot, Loader2, XCircle } from 'lucide-react';
+import { Ban, CheckCircle2, CircleDashed, CircleDot, Loader2, XCircle } from 'lucide-react';
 import type { Role, TaskStatus } from '../types/api';
 
 interface StatusMeta {
@@ -37,6 +37,11 @@ const STATUS_META: Record<TaskStatus, StatusMeta> = {
     label: 'FAILED',
     className: 'bg-status-failed-bg text-status-failed-fg border-status-failed-line',
     icon: XCircle,
+  },
+  BLOCKED: {
+    label: 'BLOCKED',
+    className: 'bg-status-blocked-bg text-status-blocked-fg border-status-blocked-line',
+    icon: Ban,
   },
 };
 

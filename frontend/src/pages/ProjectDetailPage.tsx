@@ -23,11 +23,22 @@ import { StatusSegmentBar } from '../components/ui/StatusSegmentBar';
 import { useToast } from '../components/ui/ToastProvider';
 import { useDocumentTitle } from '../components/ui/useDocumentTitle';
 import { ApiError, apiRequest, getServerNowMs } from '../lib/api';
-import type { DagResponse, ProjectDetail, StatusCounts, TaskItem, TaskStatus } from '../types/api';
+import { useProjectEvents } from '../lib/events';
+import type {
+  DagResponse,
+  HandlerMetadata,
+  ProjectDetail,
+  RecoverySweepResponse,
+  ReportView,
+  StatusCounts,
+  TaskItem,
+  TaskStatus,
+  WorkersHealthResponse,
+} from '../types/api';
 
-type TabKey = 'board' | 'dag' | 'members';
+type TabKey = 'board' | 'dag' | 'reports' | 'members';
 
-const VALID_TABS = new Set<TabKey>(['board', 'dag', 'members']);
+const VALID_TABS = new Set<TabKey>(['board', 'dag', 'reports', 'members']);
 
 const PIPELINE_METRICS: Array<{ key: TaskStatus; label: string; toneClass: string }> = [
   { key: 'READY', label: 'Ready', toneClass: 'text-status-ready-fg' },
@@ -35,6 +46,7 @@ const PIPELINE_METRICS: Array<{ key: TaskStatus; label: string; toneClass: strin
   { key: 'PENDING', label: 'Pending', toneClass: 'text-status-pending-fg' },
   { key: 'COMPLETED', label: 'Completed', toneClass: 'text-status-completed-fg' },
   { key: 'FAILED', label: 'Failed', toneClass: 'text-status-failed-fg' },
+  { key: 'BLOCKED', label: 'Blocked', toneClass: 'text-status-blocked-fg' },
 ];
 
 export function ProjectDetailPage() {
@@ -72,8 +84,16 @@ export function ProjectDetailPage() {
   const [project, setProject] = useState<ProjectDetail | null>(null);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [dag, setDag] = useState<DagResponse | null>(null);
+  const [workersHealth, setWorkersHealth] = useState<WorkersHealthResponse | null>(null);
+  const [reports, setReports] = useState<ReportView[]>([]);
+  const [reportsLoading, setReportsLoading] = useState(false);
+  const [reportsError, setReportsError] = useState<string | null>(null);
+  const [handlers, setHandlers] = useState<HandlerMetadata[]>([]);
+  const [handlersError, setHandlersError] = useState<string | null>(null);
+
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -87,6 +107,8 @@ export function ProjectDetailPage() {
 
   const [pendingDeleteTask, setPendingDeleteTask] = useState<TaskItem | null>(null);
   const [deleteTaskBusy, setDeleteTaskBusy] = useState(false);
+  const [pendingReplay, setPendingReplay] = useState<{ id: string; title: string } | null>(null);
+  const [replayBusy, setReplayBusy] = useState(false);
   const [confirmDeleteProject, setConfirmDeleteProject] = useState(false);
 
   const loadedProjectIdRef = useRef<string | null>(null);
@@ -108,10 +130,11 @@ export function ProjectDetailPage() {
       }
       setError(null);
       try {
-        const [projRes, tasksRes, dagRes] = await Promise.all([
+        const [projRes, tasksRes, dagRes, workersRes] = await Promise.all([
           apiRequest<{ project: ProjectDetail }>(`/api/projects/${projectId}`),
           apiRequest<{ tasks: TaskItem[] }>(`/api/projects/${projectId}/tasks?sort=${sortBy}`),
           apiRequest<DagResponse>(`/api/projects/${projectId}/dag`),
+          apiRequest<WorkersHealthResponse>(`/api/projects/${projectId}/workers`),
         ]);
         if (seq !== requestSeqRef.current) {
           return;
@@ -120,6 +143,7 @@ export function ProjectDetailPage() {
         setProject(projRes.project);
         setTasks(tasksRes.tasks);
         setDag(dagRes);
+        setWorkersHealth(workersRes);
       } catch (err) {
         if (seq !== requestSeqRef.current) {
           return;
@@ -135,11 +159,34 @@ export function ProjectDetailPage() {
     [projectId, sortBy]
   );
 
+  // Load registered task handlers once for the TaskModal selector.
+  useEffect(() => {
+    let active = true;
+    apiRequest<{ handlers: HandlerMetadata[] }>('/api/handlers')
+      .then((res) => {
+        if (active) {
+          setHandlers(res.handlers);
+          setHandlersError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        if (active) {
+          setHandlersError(err instanceof ApiError ? err.message : 'Unable to fetch handlers');
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // Reset per-project view state when navigating directly between projects.
   useEffect(() => {
     setProject(null);
     setTasks([]);
     setDag(null);
+    setWorkersHealth(null);
+    setReports([]);
+    setReportsError(null);
     setError(null);
     setStatusFilter('ALL');
     setSearchQuery('');
@@ -148,6 +195,7 @@ export function ProjectDetailPage() {
     setModalOpen(false);
     setSettingsOpen(false);
     setPendingDeleteTask(null);
+    setPendingReplay(null);
     setConfirmDeleteProject(false);
   }, [projectId]);
 
@@ -155,18 +203,49 @@ export function ProjectDetailPage() {
     void loadAll(false);
   }, [loadAll]);
 
-  const hasRunning = useMemo(() => tasks.some((t) => t.status === 'RUNNING'), [tasks]);
   useEffect(() => {
-    if (!hasRunning) {
+    if (activeTab === 'reports') {
+      void loadReports();
+    }
+  }, [activeTab, loadReports]);
+
+  const handleLiveUpdate = useCallback(() => {
+    void loadAll(true);
+    if (activeTab === 'reports') {
+      void loadReports();
+    }
+  }, [activeTab, loadAll, loadReports]);
+
+  const streamState = useProjectEvents(projectId, handleLiveUpdate);
+
+  const hasActiveTimers = useMemo(
+    () =>
+      tasks.some(
+        (t) =>
+          t.status === 'RUNNING' ||
+          (t.status === 'READY' && t.nextRunAt && new Date(t.nextRunAt).getTime() > Date.now())
+      ) || (workersHealth?.workers.length ?? 0) > 0,
+    [tasks, workersHealth]
+  );
+
+  useEffect(() => {
+    if (!hasActiveTimers) {
       return;
     }
     setNowMs(getServerNowMs());
     const id = window.setInterval(() => setNowMs(getServerNowMs()), 1000);
     return () => window.clearInterval(id);
-  }, [hasRunning]);
+  }, [hasActiveTimers]);
 
   const liveCounts = useMemo<StatusCounts>(() => {
-    const counts: StatusCounts = { PENDING: 0, READY: 0, RUNNING: 0, COMPLETED: 0, FAILED: 0 };
+    const counts: StatusCounts = {
+      PENDING: 0,
+      READY: 0,
+      RUNNING: 0,
+      COMPLETED: 0,
+      FAILED: 0,
+      BLOCKED: 0,
+    };
     for (const task of tasks) {
       counts[task.status] += 1;
     }
@@ -193,6 +272,7 @@ export function ProjectDetailPage() {
       return (
         task.title.toLowerCase().includes(normalized) ||
         task.description.toLowerCase().includes(normalized) ||
+        (task.handlerType?.toLowerCase().includes(normalized) ?? false) ||
         (task.workerId?.toLowerCase().includes(normalized) ?? false)
       );
     });
@@ -201,6 +281,11 @@ export function ProjectDetailPage() {
   const logsTask = useMemo(
     () => (logsTaskId ? tasks.find((t) => t.id === logsTaskId) ?? null : null),
     [logsTaskId, tasks]
+  );
+
+  const logsUpstreamTasks = useMemo(
+    () => (logsTask ? tasks.filter((t) => logsTask.dependsOn.includes(t.id)) : []),
+    [logsTask, tasks]
   );
 
   const canManageTasks =
@@ -281,14 +366,50 @@ export function ProjectDetailPage() {
     }
   };
 
-  const handleRetryTask = async (task: TaskItem) => {
+  const executeReplayBranch = async () => {
+    if (!pendingReplay) {
+      return;
+    }
     setError(null);
+    setReplayBusy(true);
     try {
-      await apiRequest(`/api/tasks/${task.id}/retry`, { method: 'POST' });
-      notify(`Queued "${task.title}" for retry.`, 'success');
+      const res = await apiRequest<{ replayedTasks: TaskItem[]; unlockedTasks: TaskItem[] }>(
+        `/api/tasks/${pendingReplay.id}/replay`,
+        { method: 'POST' }
+      );
+      notify(
+        `Replayed ${res.replayedTasks.length} task(s); ${res.unlockedTasks.length} unlocked to READY.`,
+        'success'
+      );
+      setPendingReplay(null);
       await loadAll(true);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to retry task.');
+      setError(err instanceof ApiError ? err.message : 'Unable to replay workflow branch.');
+      setPendingReplay(null);
+    } finally {
+      setReplayBusy(false);
+    }
+  };
+
+  const handleRunRecovery = async () => {
+    if (!projectId) {
+      return;
+    }
+    setRecoveryBusy(true);
+    setError(null);
+    try {
+      const res = await apiRequest<RecoverySweepResponse>(`/api/projects/${projectId}/jobs/recover`, {
+        method: 'POST',
+      });
+      notify(
+        `Recovery sweep: ${res.requeuedCount} requeued, ${res.failedCount} failed, ${res.unlockedCount} unlocked, ${res.blockedCount} blocked, ${res.staleWorkersMarkedOffline} stale worker(s) offline.`,
+        'success'
+      );
+      await loadAll(true);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Recovery sweep failed.');
+    } finally {
+      setRecoveryBusy(false);
     }
   };
 
@@ -412,7 +533,7 @@ export function ProjectDetailPage() {
             <div className="px-4 pb-3.5 sm:px-5">
               <StatusSegmentBar counts={liveCounts} heightClass="h-2" />
             </div>
-            <div className="grid grid-cols-5 divide-x divide-line border-t border-line bg-surface-subtle">
+            <div className="grid grid-cols-3 divide-x divide-y divide-line border-t border-line bg-surface-subtle sm:grid-cols-6 sm:divide-y-0">
               {PIPELINE_METRICS.map((metric) => {
                 const active = activeTab === 'board' && statusFilter === metric.key;
                 return (
@@ -421,7 +542,7 @@ export function ProjectDetailPage() {
                     type="button"
                     aria-pressed={active}
                     onClick={() => handleMetricFilterClick(metric.key)}
-                    className={`flex min-h-[54px] flex-col items-center justify-center px-1.5 py-2 text-center transition sm:flex-row sm:justify-between sm:px-4 ${
+                    className={`flex min-h-[54px] flex-col items-center justify-center px-1.5 py-2 text-center transition sm:flex-row sm:justify-between sm:px-3.5 ${
                       active
                         ? 'bg-accent-soft ring-1 ring-inset ring-accent-line'
                         : 'hover:bg-surface-hover'
@@ -464,7 +585,7 @@ export function ProjectDetailPage() {
                 }`}
               >
                 <ListTodo className="hidden h-4 w-4 shrink-0 sm:block" aria-hidden="true" />
-                <span className="truncate sm:hidden">Board ({tasks.length})</span>
+                <span className="truncate sm:hidden">Board</span>
                 <span className="hidden sm:inline">Task Board ({tasks.length})</span>
               </button>
               <button
@@ -478,8 +599,9 @@ export function ProjectDetailPage() {
                 }`}
               >
                 <Cpu className="hidden h-4 w-4 shrink-0 sm:block" aria-hidden="true" />
-                <span className="truncate sm:hidden">DAG &amp; Sim</span>
-                <span className="hidden sm:inline">DAG &amp; Queue Simulator</span>
+                <span className="truncate sm:hidden">DAG</span>
+                <span className="hidden sm:inline">DAG &amp; Workers</span>
+              </button>
               </button>
               <button
                 type="button"
@@ -517,7 +639,7 @@ export function ProjectDetailPage() {
                 setSearchQuery('');
               }}
               onViewLogs={(id) => setLogsTaskId(id)}
-              onRetryTask={(task) => void handleRetryTask(task)}
+              onReplayTask={(task) => setPendingReplay({ id: task.id, title: task.title })}
               onEditTask={(task) => {
                 setEditingTask(task);
                 setModalOpen(true);
@@ -529,11 +651,19 @@ export function ProjectDetailPage() {
           {activeTab === 'dag' && (
             <DagSimulatorView
               key={project.id}
-              projectId={project.id}
               dag={dag}
+              workersHealth={workersHealth}
+              streamState={streamState}
               currentUserRole={project.currentUserRole}
+              nowMs={nowMs}
+              recoveryBusy={recoveryBusy}
               onRefresh={() => loadAll(true)}
+              onRunRecovery={handleRunRecovery}
               onSelectTaskLogs={(id) => setLogsTaskId(id)}
+              onReplayNode={(node) => setPendingReplay({ id: node.id, title: node.title })}
+            />
+          )}
+
             />
           )}
 
@@ -564,6 +694,8 @@ export function ProjectDetailPage() {
         open={modalOpen}
         editingTask={editingTask}
         availableTasks={tasks}
+        handlers={handlers}
+        handlersError={handlersError}
         onClose={() => setModalOpen(false)}
         onSubmit={handleSaveTask}
       />
@@ -571,7 +703,22 @@ export function ProjectDetailPage() {
       <LogsDrawer
         task={logsTask}
         taskTitlesById={taskTitlesById}
+        upstreamTasks={logsUpstreamTasks}
         onClose={() => setLogsTaskId(null)}
+      />
+
+      <ConfirmDialog
+        open={pendingReplay !== null}
+        title="Replay workflow branch?"
+        description={
+          pendingReplay
+            ? `Reset "${pendingReplay.title}" and all downstream dependent tasks to re-run with preserved execution history? Completed upstream and independent branches will NOT be rerun.`
+            : ''
+        }
+        confirmLabel="Replay branch"
+        busy={replayBusy}
+        onCancel={() => setPendingReplay(null)}
+        onConfirm={() => void executeReplayBranch()}
       />
 
       <ConfirmDialog

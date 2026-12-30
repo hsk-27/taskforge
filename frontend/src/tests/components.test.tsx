@@ -7,10 +7,11 @@ import { LogsDrawer } from '../components/LogsDrawer';
 import { MembersPanel } from '../components/MembersPanel';
 import { ProjectSettingsModal } from '../components/ProjectSettingsModal';
 import { ProtectedRoute } from '../components/ProtectedRoute';
+import { TaskBoard } from '../components/TaskBoard';
 import { TaskModal } from '../components/TaskModal';
 import { DagNodeCard } from '../components/dag/DagNodeCard';
 import { computeDagEdges } from '../components/dag/dagGeometry';
-import { WorkerSimulatorPanel } from '../components/dag/WorkerSimulatorPanel';
+import { WorkerOperationsPanel } from '../components/dag/WorkerOperationsPanel';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { ErrorBoundary } from '../components/ui/ErrorBoundary';
 import { ToastProvider } from '../components/ui/ToastProvider';
@@ -25,10 +26,11 @@ import {
   setAccessToken,
   setUnauthorizedHandler,
 } from '../lib/api';
+import { useProjectEvents } from '../lib/events';
 import { LoginPage } from '../pages/LoginPage';
 import { ProjectsPage } from '../pages/ProjectsPage';
 import { RegisterPage } from '../pages/RegisterPage';
-import type { ProjectDetail, TaskItem } from '../types/api';
+import type { HandlerMetadata, ProjectDetail, TaskItem } from '../types/api';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -45,6 +47,24 @@ const DEMO_USER = {
   createdAt: new Date().toISOString(),
 };
 
+const EMPTY_COUNTS = {
+  PENDING: 0,
+  READY: 0,
+  RUNNING: 0,
+  COMPLETED: 0,
+  FAILED: 0,
+  BLOCKED: 0,
+};
+
+const SAMPLE_HANDLERS: HandlerMetadata[] = [
+  {
+    type: 'deterministic_step',
+    label: 'Deterministic Step',
+    description: 'Bounded abortable step',
+    defaultInput: { label: 'step', delayMs: 250, failOnAttempts: [] },
+  },
+];
+
 const SAMPLE_TASKS: TaskItem[] = [
   {
     id: 't-1',
@@ -54,14 +74,41 @@ const SAMPLE_TASKS: TaskItem[] = [
     status: 'COMPLETED',
     priority: 10,
     dependsOn: [],
+    handlerType: 'project_snapshot',
+    inputPayload: { includeCompletedOnly: false },
+    outputResult: { totalTasks: 2 },
     claimedBy: 'u-3',
     workerId: 'runner-1',
+    executionId: 'exec-1111',
+    fencingGeneration: 1,
     leaseExpiresAt: null,
+    startedAt: '2026-12-23T04:00:00.000Z',
+    completedAt: '2026-12-23T04:00:05.000Z',
+    failedAt: null,
+    lastHeartbeatAt: '2026-12-23T04:00:04.000Z',
+    nextRunAt: null,
+    failureReason: null,
+    blockedByTaskId: null,
+    blockedReason: null,
+    progress: 100,
+    progressMessage: 'Completed',
     attempts: 1,
     maxAttempts: 3,
     executionLogs: [
       { timestamp: '2026-12-23T04:00:00.000Z', level: 'INFO', message: 'Task completed' },
       { timestamp: '2026-12-23T04:01:00.000Z', level: 'WARN', message: 'Transient retry' },
+    ],
+    executionHistory: [
+      {
+        executionId: 'exec-1111',
+        attempt: 1,
+        fencingGeneration: 1,
+        workerId: 'runner-1',
+        status: 'COMPLETED',
+        startedAt: '2026-12-23T04:00:00.000Z',
+        finishedAt: '2026-12-23T04:00:05.000Z',
+        durationMs: 5000,
+      },
     ],
     createdAt: '2026-12-23T04:00:00.000Z',
     updatedAt: '2026-12-23T04:01:00.000Z',
@@ -74,16 +121,62 @@ const SAMPLE_TASKS: TaskItem[] = [
     status: 'PENDING',
     priority: 8,
     dependsOn: ['t-1'],
+    handlerType: null,
+    inputPayload: null,
+    outputResult: null,
     claimedBy: null,
     workerId: null,
+    executionId: null,
+    fencingGeneration: 0,
     leaseExpiresAt: null,
+    startedAt: null,
+    completedAt: null,
+    failedAt: null,
+    lastHeartbeatAt: null,
+    nextRunAt: null,
+    failureReason: null,
+    blockedByTaskId: null,
+    blockedReason: null,
+    progress: 0,
+    progressMessage: null,
     attempts: 0,
     maxAttempts: 3,
     executionLogs: [],
+    executionHistory: [],
     createdAt: '2026-12-23T04:00:00.000Z',
     updatedAt: '2026-12-23T04:00:00.000Z',
   },
 ];
+
+function makeDagNode(overrides: Partial<Parameters<typeof DagNodeCard>[0]['node']> = {}) {
+  return {
+    id: 't-1',
+    title: 'Build Image',
+    description: '',
+    status: 'READY' as const,
+    priority: 8,
+    layer: 0,
+    dependsOn: [],
+    handlerType: 'deterministic_step',
+    attempts: 0,
+    maxAttempts: 3,
+    claimedBy: null,
+    workerId: null,
+    leaseExpiresAt: null,
+    lastHeartbeatAt: null,
+    startedAt: null,
+    completedAt: null,
+    failedAt: null,
+    nextRunAt: null,
+    fencingGeneration: 0,
+    progress: 0,
+    progressMessage: null,
+    failureReason: null,
+    blockedByTaskId: null,
+    blockedReason: null,
+    ...overrides,
+  };
+}
 
 describe('TaskForge Frontend Components', () => {
   afterEach(() => {
@@ -199,7 +292,7 @@ describe('TaskForge Frontend Components', () => {
                   ownerId: 'u-1',
                   memberCount: 1,
                   currentUserRole: 'ADMIN',
-                  statusCounts: { PENDING: 0, READY: 1, RUNNING: 0, COMPLETED: 0, FAILED: 0 },
+                  statusCounts: { ...EMPTY_COUNTS, READY: 1, BLOCKED: 1 },
                   createdAt: new Date().toISOString(),
                   updatedAt: new Date().toISOString(),
                 },
@@ -218,7 +311,7 @@ describe('TaskForge Frontend Components', () => {
               ownerId: 'u-1',
               currentUserRole: 'ADMIN',
               members: [],
-              statusCounts: { PENDING: 0, READY: 0, RUNNING: 0, COMPLETED: 0, FAILED: 0 },
+              statusCounts: EMPTY_COUNTS,
               createdAt: new Date().toISOString(),
               updatedAt: new Date().toISOString(),
             },
@@ -247,9 +340,10 @@ describe('TaskForge Frontend Components', () => {
 
     expect(await screen.findByText('ETL Core')).toBeInTheDocument();
     expect(screen.getByText('1 ready')).toBeInTheDocument();
+    expect(screen.getByText('1 blocked')).toBeInTheDocument();
   });
 
-  it('omits locked dependsOn on COMPLETED edits and resolves cycle IDs to task titles', async () => {
+  it('omits locked dependsOn on COMPLETED edits, validates handler JSON, and resolves cycle IDs', async () => {
     const user = userEvent.setup();
     const submitMock = vi.fn().mockResolvedValue(undefined);
     const onClose = vi.fn();
@@ -259,6 +353,7 @@ describe('TaskForge Frontend Components', () => {
         open={true}
         editingTask={SAMPLE_TASKS[0] ?? null}
         availableTasks={SAMPLE_TASKS}
+        handlers={SAMPLE_HANDLERS}
         onClose={onClose}
         onSubmit={submitMock}
       />
@@ -279,6 +374,7 @@ describe('TaskForge Frontend Components', () => {
         open={true}
         editingTask={SAMPLE_TASKS[1] ?? null}
         availableTasks={SAMPLE_TASKS}
+        handlers={SAMPLE_HANDLERS}
         onClose={onClose}
         onSubmit={submitMock}
       />
@@ -288,15 +384,24 @@ describe('TaskForge Frontend Components', () => {
     expect(
       await screen.findByText(/Checkout Repo → Build Image → Checkout Repo/)
     ).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText(/execution handler/i), 'deterministic_step');
+    const jsonArea = screen.getByLabelText(/input payload/i);
+    await user.clear(jsonArea);
+    await user.type(jsonArea, 'not-json');
+    await user.click(screen.getByRole('button', { name: /save changes/i }));
+    expect(await screen.findByText(/not valid JSON/i)).toBeInTheDocument();
   });
 
-  it('displays execution logs and enforces member role-management permissions', () => {
+  it('displays persisted output, execution history, logs, and member permissions', () => {
     const titleMap = new Map(SAMPLE_TASKS.map((t) => [t.id, t.title]));
     const { rerender } = render(
       <LogsDrawer task={SAMPLE_TASKS[0] ?? null} taskTitlesById={titleMap} onClose={vi.fn()} />
     );
     expect(screen.getByText('Task completed')).toBeInTheDocument();
     expect(screen.getByText('Transient retry')).toBeInTheDocument();
+    expect(screen.getByText(/totalTasks/)).toBeInTheDocument();
+    expect(screen.getByText(/attempt #1 · gen #1/)).toBeInTheDocument();
 
     const baseProject: ProjectDetail = {
       id: 'p-1',
@@ -308,7 +413,7 @@ describe('TaskForge Frontend Components', () => {
         { userId: 'u-1', name: 'Ada', email: 'ada@example.com', role: 'ADMIN' },
         { userId: 'u-2', name: 'Bob', email: 'bob@example.com', role: 'MEMBER' },
       ],
-      statusCounts: { PENDING: 0, READY: 0, RUNNING: 0, COMPLETED: 0, FAILED: 0 },
+      statusCounts: EMPTY_COUNTS,
       createdAt: '',
       updatedAt: '',
     };
@@ -322,6 +427,213 @@ describe('TaskForge Frontend Components', () => {
     );
     expect(screen.queryByRole('button', { name: /save member/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /remove/i })).not.toBeInTheDocument();
+  });
+
+  it('renders WorkerOperationsPanel with disconnected banner, queue health, worker states, and replay trigger', async () => {
+    const user = userEvent.setup();
+    const onReplay = vi.fn();
+    const onRecover = vi.fn().mockResolvedValue(undefined);
+    const failedNode = makeDagNode({
+      id: 'f-1',
+      title: 'Sync Snapshot',
+      status: 'FAILED',
+      failureReason: 'Simulated boom',
+    });
+    const blockedNode = makeDagNode({
+      id: 'b-1',
+      title: 'Downstream Step',
+      status: 'BLOCKED',
+      blockedReason: 'Blocked by failed prerequisite "Sync Snapshot"',
+    });
+
+    render(
+      <WorkerOperationsPanel
+        nodes={[failedNode, blockedNode]}
+        workersHealth={{
+          workers: [
+            {
+              workerId: 'worker-1',
+              status: 'ONLINE',
+              hostname: 'container-a',
+              pid: 42,
+              concurrency: 2,
+              activeCount: 1,
+              activeTaskIds: ['t-1'],
+              activeProjectIds: ['p-1'],
+              completedCount: 5,
+              failedCount: 1,
+              startedAt: new Date().toISOString(),
+              lastHeartbeatAt: new Date().toISOString(),
+              stoppedAt: null,
+            },
+          ],
+          queueHealth: {
+            pending: 0,
+            readyExecutable: 2,
+            readyPlanningOnly: 1,
+            retryWaiting: 1,
+            running: 0,
+            expiredLeases: 0,
+            completed: 4,
+            failed: 1,
+            blocked: 1,
+          },
+          workerStaleMs: 25_000,
+        }}
+        streamState="disconnected"
+        currentUserRole="ADMIN"
+        nowMs={Date.now()}
+        recoveryBusy={false}
+        onRunRecovery={onRecover}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+        onReplayNode={onReplay}
+      />
+    );
+
+    expect(screen.getByText(/Live update stream is disconnected/i)).toBeInTheDocument();
+    expect(screen.getByText('worker-1')).toBeInTheDocument();
+    expect(screen.getByText('ONLINE')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /run recovery sweep/i }));
+    expect(onRecover).toHaveBeenCalledTimes(1);
+
+    const replayButtons = screen.getAllByRole('button', { name: /replay branch/i });
+    await user.click(replayButtons[0]!);
+    expect(onReplay).toHaveBeenCalledWith(failedNode);
+  });
+
+
+  it('redacts sensitive inputPayload keys and shows upstream outputs in LogsDrawer', () => {
+    const upstream = SAMPLE_TASKS[0]!;
+    const childWithSecrets: TaskItem = {
+      ...SAMPLE_TASKS[1]!,
+      handlerType: 'deterministic_step',
+      inputPayload: { label: 'safe', apiKey: 'super-secret-value', nested: { password: 'hidden' } },
+      dependsOn: [upstream.id],
+    };
+    const titleMap = new Map(SAMPLE_TASKS.map((t) => [t.id, t.title]));
+
+    render(
+      <LogsDrawer
+        task={childWithSecrets}
+        taskTitlesById={titleMap}
+        upstreamTasks={[upstream]}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(/\[REDACTED\]/)).toBeInTheDocument();
+    expect(screen.queryByText(/super-secret-value/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/hidden/)).not.toBeInTheDocument();
+    expect(screen.getByText('Upstream Dependency Results')).toBeInTheDocument();
+    expect(screen.getByText(/totalTasks/)).toBeInTheDocument();
+  });
+
+  it('renders retry countdown on TaskBoard and enforces MEMBER/WORKER RBAC controls', () => {
+    const nowMs = Date.now();
+    const retryTask: TaskItem = {
+      ...SAMPLE_TASKS[1]!,
+      status: 'READY',
+      handlerType: 'deterministic_step',
+      nextRunAt: new Date(nowMs + 12_000).toISOString(),
+    };
+    const failedTask: TaskItem = {
+      ...SAMPLE_TASKS[1]!,
+      id: 't-fail',
+      title: 'Failed Step',
+      status: 'FAILED',
+    };
+    const titleMap = new Map([[retryTask.id, retryTask.title]]);
+
+    const { rerender } = render(
+      <TaskBoard
+        allTasksCount={2}
+        filteredTasks={[retryTask, failedTask]}
+        liveCounts={{ ...EMPTY_COUNTS, READY: 1, FAILED: 1 }}
+        statusFilter="ALL"
+        searchQuery=""
+        sortBy="priority"
+        nowMs={nowMs}
+        taskTitlesById={titleMap}
+        canManageTasks={false}
+        isAdmin={false}
+        onStatusFilterChange={vi.fn()}
+        onSearchQueryChange={vi.fn()}
+        onSortByChange={vi.fn()}
+        onResetFilters={vi.fn()}
+        onViewLogs={vi.fn()}
+        onReplayTask={vi.fn()}
+        onEditTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(/Retry in \d+s/)).toBeInTheDocument();
+    // WORKER cannot replay, edit, or delete tasks.
+    expect(screen.queryByRole('button', { name: /replay branch/i })).not.toBeInTheDocument();
+
+    rerender(
+      <WorkerOperationsPanel
+        nodes={[makeDagNode({ id: 'f-1', title: 'Failed Step', status: 'FAILED' })]}
+        workersHealth={null}
+        streamState="live"
+        currentUserRole="MEMBER"
+        nowMs={nowMs}
+        recoveryBusy={false}
+        onRunRecovery={vi.fn().mockResolvedValue(undefined)}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+        onReplayNode={vi.fn()}
+      />
+    );
+
+    // MEMBER can replay failed branches but cannot trigger recovery sweep.
+    expect(screen.getByRole('button', { name: /run recovery sweep/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /replay branch/i })).toBeEnabled();
+  });
+
+  it('connects useProjectEvents with Authorization header and refreshes on task_updated SSE events', async () => {
+    setAccessToken('sse-mem-token');
+    const onUpdate = vi.fn();
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            'event: connected\ndata: {"id":"1","type":"connected","projectId":"p-1","timestamp":"2026-12-30T12:00:00Z","mode":"change_stream","data":{"mode":"change_stream"}}\n\n'
+          )
+        );
+        controller.enqueue(
+          encoder.encode(
+            'event: task_updated\ndata: {"id":"2","type":"task_updated","projectId":"p-1","timestamp":"2026-12-30T12:00:01Z","mode":"change_stream","data":{"status":"COMPLETED"}}\n\n'
+          )
+        );
+      },
+    });
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        })
+      );
+
+    function SseHarness() {
+      const state = useProjectEvents('p-1', onUpdate);
+      return <div data-testid="sse-state">{state}</div>;
+    }
+
+    render(<SseHarness />);
+
+    await waitFor(() => expect(screen.getByTestId('sse-state')).toHaveTextContent('live'));
+    expect(fetchSpy).toHaveBeenCalledWith(
+      '/api/projects/p-1/events',
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer sse-mem-token' }),
+      })
+    );
+    await waitFor(() => expect(onUpdate).toHaveBeenCalled());
+    clearAccessToken();
   });
 
   it('catches unexpected render errors in ErrorBoundary and offers recovery controls', () => {
@@ -344,30 +656,6 @@ describe('TaskForge Frontend Components', () => {
     consoleErrorSpy.mockRestore();
   });
 
-  it('reports errors instead of fake 204 when all concurrent race requests fail', async () => {
-    const user = userEvent.setup();
-    const onRefresh = vi.fn().mockResolvedValue(undefined);
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
-      jsonResponse({ error: { code: 'SERVER_ERROR', message: 'Backend unavailable' } }, 500)
-    );
-
-    render(
-      <ToastProvider>
-        <WorkerSimulatorPanel
-          projectId="p-1"
-          runningNodes={[]}
-          currentUserRole="WORKER"
-          onRefresh={onRefresh}
-        />
-      </ToastProvider>
-    );
-
-    await user.click(screen.getByRole('button', { name: /3× concurrent race/i }));
-    expect(await screen.findByText(/3-way race failed \(3 errors, 0 empty\)/i)).toBeInTheDocument();
-    expect(screen.queryByText(/queue empty/i)).not.toBeInTheDocument();
-    expect(onRefresh).toHaveBeenCalledTimes(1);
-  });
-
   it('keeps session on transient refresh error and discards stale refresh after logout epoch bump', async () => {
     const onUnauthorized = vi.fn();
     setUnauthorizedHandler(onUnauthorized);
@@ -388,7 +676,6 @@ describe('TaskForge Frontend Components', () => {
     expect(onUnauthorized).not.toHaveBeenCalled();
     expect(getAccessToken()).toBe('expired-token');
 
-    // Simulate logout bumping session epoch while an in-flight refresh resolves with a token.
     clearAccessToken();
     let resolveRefresh: ((value: Response) => void) | undefined;
     vi.spyOn(globalThis, 'fetch').mockImplementationOnce(
@@ -405,26 +692,17 @@ describe('TaskForge Frontend Components', () => {
     setUnauthorizedHandler(null);
   });
 
-  it('preserves visible keyboard focus styling on DagNodeCard', () => {
+  it('preserves visible keyboard focus styling and BLOCKED reason on DagNodeCard', () => {
     const topoIndexById = new Map([['t-1', 1]]);
     render(
       <DagNodeCard
-        node={{
-          id: 't-1',
-          title: 'Build Image',
-          description: '',
-          status: 'READY',
-          priority: 8,
-          layer: 0,
-          dependsOn: [],
-          attempts: 0,
-          maxAttempts: 3,
-          claimedBy: null,
-          workerId: null,
-          leaseExpiresAt: null,
-        }}
+        node={makeDagNode({
+          status: 'BLOCKED',
+          blockedReason: 'Blocked by failed prerequisite "Root"',
+        })}
         relation="none"
         topoIndexById={topoIndexById}
+        nowMs={Date.now()}
         onSelect={vi.fn()}
         onViewLogs={vi.fn()}
       />
@@ -433,6 +711,7 @@ describe('TaskForge Frontend Components', () => {
     const selectButton = screen.getByRole('button', { name: /build image/i, pressed: false });
     expect(selectButton.className).not.toContain('focus:outline-none');
     expect(selectButton.className).toContain('focus-visible:outline-2');
+    expect(screen.getByText(/Blocked by failed prerequisite/)).toBeInTheDocument();
   });
 
   it('closes only the topmost stacked dialog on Escape and preserves focus across parent rerenders', async () => {
@@ -468,7 +747,6 @@ describe('TaskForge Frontend Components', () => {
     expect(closeConfirm).toHaveBeenCalledTimes(1);
     expect(closeSettings).not.toHaveBeenCalled();
 
-    // Re-render settings alone with a changed initialName prop and verify unsaved draft survives.
     rerender(
       <ProjectSettingsModal
         open={true}
@@ -502,7 +780,6 @@ describe('TaskForge Frontend Components', () => {
     expect(screen.getByLabelText(/project name/i)).toHaveValue('Draft Name');
     expect(screen.getByLabelText(/project name/i)).toHaveFocus();
 
-    // Busy settings modal ignores Escape.
     rerender(
       <ProjectSettingsModal
         open={true}
@@ -536,6 +813,7 @@ describe('TaskForge Frontend Components', () => {
         open={true}
         editingTask={null}
         availableTasks={[]}
+        handlers={SAMPLE_HANDLERS}
         onClose={onClose}
         onSubmit={onSubmit}
       />
@@ -554,51 +832,21 @@ describe('TaskForge Frontend Components', () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
 
-  it('clamps zero lease TTL to 1s on blur and closes mobile nav on Escape', async () => {
+  it('closes mobile navigation menu on Escape', async () => {
     const user = userEvent.setup();
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(null, { status: 204 })
-    );
-
-    const { unmount } = render(
-      <ToastProvider>
-        <WorkerSimulatorPanel
-          projectId="p-1"
-          runningNodes={[]}
-          currentUserRole="WORKER"
-          onRefresh={vi.fn().mockResolvedValue(undefined)}
-        />
-      </ToastProvider>
-    );
-
-    const ttlInput = screen.getByLabelText(/lease ttl/i);
-    await user.clear(ttlInput);
-    await user.type(ttlInput, '0');
-    await user.tab();
-    expect(ttlInput).toHaveValue(1);
-
-    await user.click(screen.getByRole('button', { name: /claim next job/i }));
-    await waitFor(() =>
-      expect(fetchSpy).toHaveBeenCalledWith(
-        '/api/projects/p-1/jobs/claim',
-        expect.objectContaining({
-          body: JSON.stringify({ workerId: 'worker-alpha', leaseDurationMs: 1000 }),
-        })
-      )
-    );
-    unmount();
-
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       jsonResponse({ accessToken: 'mem-token', user: DEMO_USER }, 200)
     );
     render(
-      <AuthProvider>
-        <MemoryRouter initialEntries={['/projects']}>
-          <Layout>
-            <div>Workspace body</div>
-          </Layout>
-        </MemoryRouter>
-      </AuthProvider>
+      <ToastProvider>
+        <AuthProvider>
+          <MemoryRouter initialEntries={['/projects']}>
+            <Layout>
+              <div>Workspace body</div>
+            </Layout>
+          </MemoryRouter>
+        </AuthProvider>
+      </ToastProvider>
     );
 
     const menuButton = await screen.findByRole('button', { name: /open navigation menu/i });
@@ -625,26 +873,12 @@ describe('TaskForge Frontend Components', () => {
     const canvas = document.createElement('div');
     canvas.getBoundingClientRect = () => makeRect(0, 0, 700, 120);
 
-    const mkNode = (id: string, layer: number, dependsOn: string[]) => ({
-      id,
-      title: id,
-      description: '',
-      status: 'READY' as const,
-      priority: 5,
-      layer,
-      dependsOn,
-      attempts: 0,
-      maxAttempts: 3,
-      claimedBy: null,
-      workerId: null,
-      leaseExpiresAt: null,
-    });
     const nodes = [
-      mkNode('a1', 0, []),
-      mkNode('a2', 0, []),
-      mkNode('a3', 0, []),
-      mkNode('mid', 1, []),
-      mkNode('end', 2, ['a1', 'a2', 'a3']),
+      makeDagNode({ id: 'a1', title: 'a1', layer: 0 }),
+      makeDagNode({ id: 'a2', title: 'a2', layer: 0 }),
+      makeDagNode({ id: 'a3', title: 'a3', layer: 0 }),
+      makeDagNode({ id: 'mid', title: 'mid', layer: 1 }),
+      makeDagNode({ id: 'end', title: 'end', layer: 2, dependsOn: ['a1', 'a2', 'a3'] }),
     ];
     const rects: Record<string, DOMRect> = {
       a1: makeRect(0, 20, 150, 80),
@@ -677,7 +911,6 @@ describe('TaskForge Frontend Components', () => {
       null
     );
 
-    // 3rd staggered detour sits at 100 + 22 + 20 = 142px (22px past 120px canvas height).
     expect(result.edges).toHaveLength(3);
     expect(result.maxDetourOverflow).toBeGreaterThanOrEqual(22);
   });
