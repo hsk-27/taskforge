@@ -23,3 +23,7 @@ projectRouter.post('/:projectId/dag/reconcile', taskController.reconcileDag);
 
 projectRouter.post('/:projectId/jobs/claim', taskController.claimJob);
 projectRouter.post('/:projectId/jobs/recover', taskController.recoverLeases);
+
+projectRouter.get('/:projectId/workers', projectController.getProjectWorkers);
+projectRouter.get('/:projectId/reports', projectController.listProjectReports);
+projectRouter.get('/:projectId/events', projectController.streamProjectEvents);

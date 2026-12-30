@@ -9,15 +9,17 @@ import { connectDatabase, disconnectDatabase } from '../src/config/db.js';
 import { openApiSpec } from '../src/config/swagger.js';
 import { resetAllRateLimiters } from '../src/middleware/rateLimit.middleware.js';
 import { Project } from '../src/models/project.model.js';
+import { Report } from '../src/models/report.model.js';
 import { Task } from '../src/models/task.model.js';
 import { User } from '../src/models/user.model.js';
+import { WorkerRegistration } from '../src/models/worker.model.js';
 import { authRouter } from '../src/routes/auth.routes.js';
 import { projectRouter } from '../src/routes/project.routes.js';
 import { taskRouter } from '../src/routes/task.routes.js';
 import { listProjectsForUser } from '../src/services/project.service.js';
 
 const roleSchema = z.enum(['ADMIN', 'MEMBER', 'WORKER']);
-const statusSchema = z.enum(['PENDING', 'READY', 'RUNNING', 'COMPLETED', 'FAILED']);
+const statusSchema = z.enum(['PENDING', 'READY', 'RUNNING', 'COMPLETED', 'FAILED', 'BLOCKED']);
 const isoDateSchema = z.string().refine((val) => !Number.isNaN(Date.parse(val)), 'Invalid ISO date');
 
 const errorSchema = z
@@ -49,6 +51,7 @@ const statusCountsSchema = z
     RUNNING: z.number().int().min(0),
     COMPLETED: z.number().int().min(0),
     FAILED: z.number().int().min(0),
+    BLOCKED: z.number().int().min(0),
   })
   .strict();
 
@@ -89,6 +92,21 @@ const projectDetailSchema = z
   })
   .strict();
 
+const executionHistorySchema = z
+  .object({
+    executionId: z.string().min(1),
+    attempt: z.number().int().min(0),
+    fencingGeneration: z.number().int().min(0),
+    workerId: z.string().nullable(),
+    status: z.enum(['COMPLETED', 'FAILED', 'CANCELLED', 'LEASE_EXPIRED', 'REPLAYED']),
+    startedAt: isoDateSchema.nullable(),
+    finishedAt: isoDateSchema,
+    durationMs: z.number().int().min(0).nullable(),
+    errorMessage: z.string().optional(),
+  })
+  .strict();
+
+// `.strict()` guarantees internal fields like `leaseToken` are NEVER leaked in API responses.
 const taskSchema = z
   .object({
     id: z.string().min(1),
@@ -98,9 +116,24 @@ const taskSchema = z
     status: statusSchema,
     priority: z.number().int().min(1).max(10),
     dependsOn: z.array(z.string()),
+    handlerType: z.string().nullable(),
+    inputPayload: z.record(z.unknown()).nullable(),
+    outputResult: z.unknown().nullable(),
     claimedBy: z.string().nullable(),
     workerId: z.string().nullable(),
+    executionId: z.string().nullable(),
+    fencingGeneration: z.number().int().min(0),
     leaseExpiresAt: isoDateSchema.nullable(),
+    startedAt: isoDateSchema.nullable(),
+    completedAt: isoDateSchema.nullable(),
+    failedAt: isoDateSchema.nullable(),
+    lastHeartbeatAt: isoDateSchema.nullable(),
+    nextRunAt: isoDateSchema.nullable(),
+    failureReason: z.string().nullable(),
+    blockedByTaskId: z.string().nullable(),
+    blockedReason: z.string().nullable(),
+    progress: z.number().int().min(0).max(100),
+    progressMessage: z.string().nullable(),
     attempts: z.number().int().min(0),
     maxAttempts: z.number().int().min(1).max(10),
     executionLogs: z.array(
@@ -112,6 +145,7 @@ const taskSchema = z
         })
         .strict()
     ),
+    executionHistory: z.array(executionHistorySchema),
     createdAt: isoDateSchema,
     updatedAt: isoDateSchema,
   })
@@ -129,11 +163,23 @@ const dagSchema = z
           priority: z.number().int().min(1).max(10),
           layer: z.number().int().min(0),
           dependsOn: z.array(z.string()),
+          handlerType: z.string().nullable(),
           attempts: z.number().int().min(0),
           maxAttempts: z.number().int().min(1).max(10),
           claimedBy: z.string().nullable(),
           workerId: z.string().nullable(),
           leaseExpiresAt: isoDateSchema.nullable(),
+          lastHeartbeatAt: isoDateSchema.nullable(),
+          startedAt: isoDateSchema.nullable(),
+          completedAt: isoDateSchema.nullable(),
+          failedAt: isoDateSchema.nullable(),
+          nextRunAt: isoDateSchema.nullable(),
+          fencingGeneration: z.number().int().min(0),
+          progress: z.number().int().min(0).max(100),
+          progressMessage: z.string().nullable(),
+          failureReason: z.string().nullable(),
+          blockedByTaskId: z.string().nullable(),
+          blockedReason: z.string().nullable(),
         })
         .strict()
     ),
@@ -185,7 +231,13 @@ describe('TaskForge API & OpenAPI Contract Suite', () => {
 
   beforeEach(async () => {
     resetAllRateLimiters();
-    await Promise.all([Task.deleteMany({}), Project.deleteMany({}), User.deleteMany({})]);
+    await Promise.all([
+      Task.deleteMany({}),
+      Project.deleteMany({}),
+      User.deleteMany({}),
+      Report.deleteMany({}),
+      WorkerRegistration.deleteMany({}),
+    ]);
   });
 
   afterAll(async () => {
@@ -220,7 +272,6 @@ describe('TaskForge API & OpenAPI Contract Suite', () => {
       }
     }
 
-    // Fail loudly if a new top-level router is mounted in app.ts without updating contract checks.
     expect(new Set(mountedRouters)).toEqual(new Set([authRouter, projectRouter, taskRouter]));
 
     const registered = new Set<string>([
@@ -243,28 +294,33 @@ describe('TaskForge API & OpenAPI Contract Suite', () => {
     expect(missingFromOpenApi).toEqual([]);
     expect(staleInOpenApi).toEqual([]);
 
-    // Ensure every OpenAPI component schema declares required fields (except optional error.details).
     for (const [schemaName, rawSchema] of Object.entries(openApiSpec.components.schemas)) {
-      const schema = rawSchema as { required?: readonly string[]; properties: Record<string, unknown> };
+      const schema = rawSchema as {
+        required?: readonly string[];
+        properties: Record<string, unknown>;
+      };
       const propKeys = Object.keys(schema.properties).sort();
       expect(schema.required, `OpenAPI schema ${schemaName} missing required[]`).toBeDefined();
-      expect([...(schema.required ?? [])].sort()).toEqual(propKeys);
+      const allowedOptional = schemaName === 'ExecutionHistoryEntry' ? ['errorMessage'] : [];
+      const expectedReq = propKeys.filter((k) => !allowedOptional.includes(k));
+      expect([...(schema.required ?? [])].sort()).toEqual(expectedReq);
     }
 
-    // Verify key workflow endpoints define structured 200 response schemas.
     const requiredResponsePaths = [
       '/api/projects/{projectId}/dag/reconcile',
       '/api/projects/{projectId}/jobs/claim',
       '/api/projects/{projectId}/jobs/recover',
       '/api/tasks/{taskId}/complete',
       '/api/tasks/{taskId}/fail',
+      '/api/tasks/{taskId}/replay',
     ] as const;
     for (const routePath of requiredResponsePaths) {
-      const postOp = (
-        openApiSpec.paths[routePath].post as {
-          responses: Record<string, { content?: Record<string, { schema?: { required?: readonly string[] } }> }>;
-        }
-      );
+      const postOp = openApiSpec.paths[routePath].post as {
+        responses: Record<
+          string,
+          { content?: Record<string, { schema?: { required?: readonly string[] } }> }
+        >;
+      };
       expect(
         postOp.responses['200']?.content?.['application/json']?.schema?.required?.length,
         `Missing 200 response schema on POST ${routePath}`
@@ -304,7 +360,12 @@ describe('TaskForge API & OpenAPI Contract Suite', () => {
 
     const registerRes = await request(app)
       .post('/api/auth/register')
-      .send({ name: 'Contract Tester', email: 'contract@test.local', password: 'Password123!', role: 'MEMBER' })
+      .send({
+        name: 'Contract Tester',
+        email: 'contract@test.local',
+        password: 'Password123!',
+        role: 'MEMBER',
+      })
       .expect(201);
     z.object({ accessToken: z.string().min(1), user: userSchema })
       .strict()
@@ -312,7 +373,12 @@ describe('TaskForge API & OpenAPI Contract Suite', () => {
 
     await request(app)
       .post('/api/auth/register')
-      .send({ name: 'Colleague Worker', email: 'colleague@test.local', password: 'Password123!', role: 'WORKER' })
+      .send({
+        name: 'Colleague Worker',
+        email: 'colleague@test.local',
+        password: 'Password123!',
+        role: 'WORKER',
+      })
       .expect(201);
 
     const loginRes = await request(app)
@@ -320,7 +386,8 @@ describe('TaskForge API & OpenAPI Contract Suite', () => {
       .send({ email: 'contract@test.local', password: 'Password123!' })
       .expect(200);
     z.object({ accessToken: z.string().min(1), user: userSchema }).strict().parse(loginRes.body);
-    const loginCookie = ((loginRes.headers['set-cookie'] as unknown as string[])[0] ?? '').split(';')[0] ?? '';
+    const loginCookie =
+      ((loginRes.headers['set-cookie'] as unknown as string[])[0] ?? '').split(';')[0] ?? '';
 
     const refreshRes = await request(app)
       .post('/api/auth/refresh')
@@ -330,6 +397,25 @@ describe('TaskForge API & OpenAPI Contract Suite', () => {
       .object({ accessToken: z.string().min(1), user: userSchema })
       .strict()
       .parse(refreshRes.body);
+
+    const handlersRes = await request(app)
+      .get('/api/handlers')
+      .set('Authorization', `Bearer ${refreshedAuth.accessToken}`)
+      .expect(200);
+    z.object({
+      handlers: z.array(
+        z
+          .object({
+            type: z.string().min(1),
+            label: z.string().min(1),
+            description: z.string().min(1),
+            defaultInput: z.record(z.unknown()),
+          })
+          .strict()
+      ),
+    })
+      .strict()
+      .parse(handlersRes.body);
 
     const meRes = await request(app)
       .get('/api/auth/me')
@@ -342,13 +428,52 @@ describe('TaskForge API & OpenAPI Contract Suite', () => {
       .set('Authorization', `Bearer ${refreshedAuth.accessToken}`)
       .send({ name: 'Contract Pipeline', description: 'Schema check' })
       .expect(201);
-    const project = z.object({ project: projectDetailSchema }).strict().parse(createProjRes.body).project;
+    const project = z
+      .object({ project: projectDetailSchema })
+      .strict()
+      .parse(createProjRes.body).project;
 
     const getProjRes = await request(app)
       .get(`/api/projects/${project.id}`)
       .set('Authorization', `Bearer ${refreshedAuth.accessToken}`)
       .expect(200);
     z.object({ project: projectDetailSchema }).strict().parse(getProjRes.body);
+
+    const workersRes = await request(app)
+      .get(`/api/projects/${project.id}/workers`)
+      .set('Authorization', `Bearer ${refreshedAuth.accessToken}`)
+      .expect(200);
+    z.object({
+      workers: z.array(z.record(z.unknown())),
+      queueHealth: z
+        .object({
+          pending: z.number().int().min(0),
+          readyExecutable: z.number().int().min(0),
+          readyPlanningOnly: z.number().int().min(0),
+          retryWaiting: z.number().int().min(0),
+          running: z.number().int().min(0),
+          expiredLeases: z.number().int().min(0),
+          completed: z.number().int().min(0),
+          failed: z.number().int().min(0),
+          blocked: z.number().int().min(0),
+        })
+        .strict(),
+      workerStaleMs: z.number().int().positive(),
+    })
+      .strict()
+      .parse(workersRes.body);
+
+    const reportsRes = await request(app)
+      .get(`/api/projects/${project.id}/reports`)
+      .set('Authorization', `Bearer ${refreshedAuth.accessToken}`)
+      .expect(200);
+    z.object({ reports: z.array(z.record(z.unknown())) }).strict().parse(reportsRes.body);
+
+    // SSE rejects missing token AND query-param tokens.
+    await request(app).get(`/api/projects/${project.id}/events`).expect(401);
+    await request(app)
+      .get(`/api/projects/${project.id}/events?token=${refreshedAuth.accessToken}`)
+      .expect(401);
 
     const patchProjRes = await request(app)
       .patch(`/api/projects/${project.id}`)
@@ -424,7 +549,12 @@ describe('TaskForge API & OpenAPI Contract Suite', () => {
       .post(`/api/projects/${project.id}/dag/reconcile`)
       .set('Authorization', `Bearer ${refreshedAuth.accessToken}`)
       .expect(200);
-    z.object({ unlockedTasks: z.array(taskSchema) }).strict().parse(reconcileRes.body);
+    z.object({
+      unlockedTasks: z.array(taskSchema),
+      blockedTasks: z.array(taskSchema),
+    })
+      .strict()
+      .parse(reconcileRes.body);
 
     const claimRes = await request(app)
       .post(`/api/projects/${project.id}/jobs/claim`)
@@ -432,13 +562,20 @@ describe('TaskForge API & OpenAPI Contract Suite', () => {
       .send({ workerId: 'contract-worker' })
       .expect(200);
     z.object({ task: taskSchema }).strict().parse(claimRes.body);
+    expect('leaseToken' in (claimRes.body as { task: Record<string, unknown> }).task).toBe(false);
 
     const failRes = await request(app)
       .post(`/api/tasks/${task.id}/fail`)
       .set('Authorization', `Bearer ${refreshedAuth.accessToken}`)
       .send({ workerId: 'contract-worker', message: 'Transient error' })
       .expect(200);
-    z.object({ task: taskSchema, requeued: z.boolean() }).strict().parse(failRes.body);
+    z.object({
+      task: taskSchema,
+      requeued: z.boolean(),
+      blockedTasks: z.array(taskSchema),
+    })
+      .strict()
+      .parse(failRes.body);
 
     await request(app)
       .post(`/api/projects/${project.id}/jobs/claim`)
@@ -457,7 +594,7 @@ describe('TaskForge API & OpenAPI Contract Suite', () => {
       .parse(completeRes.body);
     expect(completedPayload.unlockedTasks.map((t) => t.id)).toEqual([childTask.id]);
 
-    // Exhaust child task and retry it to verify POST /api/tasks/:taskId/retry.
+    // Exhaust child task, verify replay contract resets it to READY.
     await request(app)
       .post(`/api/projects/${project.id}/jobs/claim`)
       .set('Authorization', `Bearer ${refreshedAuth.accessToken}`)
@@ -468,20 +605,23 @@ describe('TaskForge API & OpenAPI Contract Suite', () => {
       .set('Authorization', `Bearer ${refreshedAuth.accessToken}`)
       .send({ workerId: 'contract-worker', message: 'Fatal error' })
       .expect(200);
-    const retryRes = await request(app)
-      .post(`/api/tasks/${childTask.id}/retry`)
+    const replayRes = await request(app)
+      .post(`/api/tasks/${childTask.id}/replay`)
       .set('Authorization', `Bearer ${refreshedAuth.accessToken}`)
       .expect(200);
-    z.object({ task: taskSchema }).strict().parse(retryRes.body);
+    z.object({
+      replayedTasks: z.array(taskSchema),
+      unlockedTasks: z.array(taskSchema),
+    })
+      .strict()
+      .parse(replayRes.body);
 
-    // Delete child task (now READY, no dependents).
     const deleteTaskRes = await request(app)
       .delete(`/api/tasks/${childTask.id}`)
       .set('Authorization', `Bearer ${refreshedAuth.accessToken}`)
       .expect(204);
     expect(deleteTaskRes.body).toEqual({});
 
-    // Empty queue claim returns 204 with no body.
     const emptyClaimRes = await request(app)
       .post(`/api/projects/${project.id}/jobs/claim`)
       .set('Authorization', `Bearer ${refreshedAuth.accessToken}`)
@@ -493,7 +633,13 @@ describe('TaskForge API & OpenAPI Contract Suite', () => {
       .post(`/api/projects/${project.id}/jobs/recover`)
       .set('Authorization', `Bearer ${refreshedAuth.accessToken}`)
       .expect(200);
-    z.object({ failedCount: z.number().int().min(0), unlockedCount: z.number().int().min(0) })
+    z.object({
+      requeuedCount: z.number().int().min(0),
+      failedCount: z.number().int().min(0),
+      unlockedCount: z.number().int().min(0),
+      blockedCount: z.number().int().min(0),
+      staleWorkersMarkedOffline: z.number().int().min(0),
+    })
       .strict()
       .parse(recoverRes.body);
 

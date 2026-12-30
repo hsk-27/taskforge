@@ -1,6 +1,7 @@
 import { createApp } from './app.js';
 import { connectDatabase, disconnectDatabase } from './config/db.js';
 import { env } from './config/env.js';
+import { stopEventStreams } from './services/eventStream.service.js';
 import { logger } from './utils/logger.js';
 
 async function bootstrap(): Promise<void> {
@@ -34,6 +35,7 @@ async function bootstrap(): Promise<void> {
 
     server.close(async () => {
       try {
+        await stopEventStreams();
         await disconnectDatabase();
         clearTimeout(forceTimer);
         logger.info('server_shutdown_complete');

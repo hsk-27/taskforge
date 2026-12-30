@@ -1,6 +1,8 @@
 import type { Request, Response } from 'express';
 import { getAuthUser } from '../middleware/auth.middleware.js';
+import { attachProjectSseClient } from '../services/eventStream.service.js';
 import * as projectService from '../services/project.service.js';
+import * as workerQueryService from '../services/workerQuery.service.js';
 import {
   addMemberSchema,
   createProjectSchema,
@@ -57,4 +59,28 @@ export async function removeMember(req: Request, res: Response): Promise<void> {
   const { projectId, userId } = projectMemberParamSchema.parse(req.params);
   const project = await projectService.removeProjectMember(projectId, user.id, userId);
   res.status(200).json({ project });
+}
+
+export async function getProjectWorkers(req: Request, res: Response): Promise<void> {
+  const user = getAuthUser(req);
+  const { projectId } = projectIdParamSchema.parse(req.params);
+  const data = await workerQueryService.getProjectWorkersAndHealth(projectId, user.id);
+  res.status(200).json(data);
+}
+
+export async function listProjectReports(req: Request, res: Response): Promise<void> {
+  const user = getAuthUser(req);
+  const { projectId } = projectIdParamSchema.parse(req.params);
+  const reports = await workerQueryService.listProjectReports(projectId, user.id);
+  res.status(200).json({ reports });
+}
+
+export async function streamProjectEvents(req: Request, res: Response): Promise<void> {
+  const user = getAuthUser(req);
+  const { projectId } = projectIdParamSchema.parse(req.params);
+  await projectService.assertProjectAccess(projectId, user.id);
+
+  const detach = await attachProjectSseClient(projectId, res);
+  req.on('close', detach);
+  req.on('aborted', detach);
 }
