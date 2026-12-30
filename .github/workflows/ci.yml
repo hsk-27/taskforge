@@ -90,7 +90,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build backend image
+      - name: Validate Docker Compose config
+        run: |
+          JWT_ACCESS_SECRET="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")" \
+          JWT_REFRESH_SECRET="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")" \
+          docker compose config --quiet
+
+      - name: Build backend & worker image
         run: docker build -t taskforge-backend:ci ./backend
 
       - name: Build frontend image
