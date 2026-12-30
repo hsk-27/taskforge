@@ -2,6 +2,7 @@ import {
   AlertCircle,
   ArrowLeft,
   Cpu,
+  FileBarChart2,
   ListTodo,
   Plus,
   RefreshCw,
@@ -15,6 +16,7 @@ import { Layout } from '../components/Layout';
 import { LogsDrawer } from '../components/LogsDrawer';
 import { MembersPanel } from '../components/MembersPanel';
 import { ProjectSettingsModal } from '../components/ProjectSettingsModal';
+import { ReportsPanel } from '../components/ReportsPanel';
 import { RoleBadge } from '../components/StatusBadge';
 import { TaskBoard, type SortOption } from '../components/TaskBoard';
 import { TaskModal, type TaskFormPayload } from '../components/TaskModal';
@@ -115,6 +117,22 @@ export function ProjectDetailPage() {
   const requestSeqRef = useRef(0);
 
   useDocumentTitle(project ? project.name : 'Project Workspace');
+
+  const loadReports = useCallback(async () => {
+    if (!projectId) {
+      return;
+    }
+    setReportsLoading(true);
+    setReportsError(null);
+    try {
+      const res = await apiRequest<{ reports: ReportView[] }>(`/api/projects/${projectId}/reports`);
+      setReports(res.reports);
+    } catch (err) {
+      setReportsError(err instanceof ApiError ? err.message : 'Failed to load reports.');
+    } finally {
+      setReportsLoading(false);
+    }
+  }, [projectId]);
 
   const loadAll = useCallback(
     async (silent = false) => {
@@ -573,7 +591,7 @@ export function ProjectDetailPage() {
           )}
 
           <div className="border-b border-line">
-            <nav aria-label="Project sections" className="grid grid-cols-3 sm:flex sm:gap-6">
+            <nav aria-label="Project sections" className="grid grid-cols-4 sm:flex sm:gap-6">
               <button
                 type="button"
                 aria-current={activeTab === 'board' ? 'page' : undefined}
@@ -602,6 +620,18 @@ export function ProjectDetailPage() {
                 <span className="truncate sm:hidden">DAG</span>
                 <span className="hidden sm:inline">DAG &amp; Workers</span>
               </button>
+              <button
+                type="button"
+                aria-current={activeTab === 'reports' ? 'page' : undefined}
+                onClick={() => setActiveTab('reports')}
+                className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 border-b-2 px-1.5 text-xs font-medium transition sm:justify-start sm:px-1 sm:text-sm ${
+                  activeTab === 'reports'
+                    ? 'border-accent text-accent-strong'
+                    : 'border-transparent text-ink-secondary hover:text-ink'
+                }`}
+              >
+                <FileBarChart2 className="hidden h-4 w-4 shrink-0 sm:block" aria-hidden="true" />
+                <span className="truncate">Reports</span>
               </button>
               <button
                 type="button"
@@ -664,6 +694,12 @@ export function ProjectDetailPage() {
             />
           )}
 
+          {activeTab === 'reports' && (
+            <ReportsPanel
+              reports={reports}
+              loading={reportsLoading}
+              error={reportsError}
+              onRefresh={loadReports}
             />
           )}
 
@@ -740,7 +776,7 @@ export function ProjectDetailPage() {
         title="Delete entire project?"
         description={
           project
-            ? `Permanently delete "${project.name}" along with all ${tasks.length} task(s) and execution logs? This action cannot be undone.`
+            ? `Permanently delete "${project.name}" along with all ${tasks.length} task(s), reports, and execution logs? This action cannot be undone.`
             : ''
         }
         confirmLabel="Delete project"

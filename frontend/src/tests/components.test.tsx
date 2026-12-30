@@ -7,6 +7,7 @@ import { LogsDrawer } from '../components/LogsDrawer';
 import { MembersPanel } from '../components/MembersPanel';
 import { ProjectSettingsModal } from '../components/ProjectSettingsModal';
 import { ProtectedRoute } from '../components/ProtectedRoute';
+import { ReportsPanel } from '../components/ReportsPanel';
 import { TaskBoard } from '../components/TaskBoard';
 import { TaskModal } from '../components/TaskModal';
 import { DagNodeCard } from '../components/dag/DagNodeCard';
@@ -502,6 +503,41 @@ describe('TaskForge Frontend Components', () => {
     expect(onReplay).toHaveBeenCalledWith(failedNode);
   });
 
+  it('renders persisted reports in ReportsPanel', () => {
+    render(
+      <ReportsPanel
+        reports={[
+          {
+            id: 'r-1',
+            projectId: 'p-1',
+            taskId: 't-4',
+            executionId: 'exec-abcd1234',
+            title: 'Executive Workflow Health Report',
+            summary: '4 of 4 tasks completed (100%).',
+            snapshot: {},
+            metrics: {
+              completionPercent: 100,
+              totalTasks: 4,
+              totalAttempts: 4,
+              averageAttempts: 1,
+            },
+            highlights: ['Completion rate: 100% (4/4)'],
+            recommendations: ['No immediate failure anomalies detected.'],
+            generatedByWorkerId: 'worker-1',
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
+        ]}
+        loading={false}
+        error={null}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+
+    expect(screen.getByText('Executive Workflow Health Report')).toBeInTheDocument();
+    expect(screen.getByText('Completion rate: 100% (4/4)')).toBeInTheDocument();
+    expect(screen.getByText('PERSISTED')).toBeInTheDocument();
+  });
 
   it('redacts sensitive inputPayload keys and shows upstream outputs in LogsDrawer', () => {
     const upstream = SAMPLE_TASKS[0]!;
