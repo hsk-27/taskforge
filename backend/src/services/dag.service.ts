@@ -17,11 +17,23 @@ export interface DagNodeView {
   priority: number;
   layer: number;
   dependsOn: string[];
+  handlerType: string | null;
   attempts: number;
   maxAttempts: number;
   claimedBy: string | null;
   workerId: string | null;
   leaseExpiresAt: Date | null;
+  lastHeartbeatAt: Date | null;
+  startedAt: Date | null;
+  completedAt: Date | null;
+  failedAt: Date | null;
+  nextRunAt: Date | null;
+  fencingGeneration: number;
+  progress: number;
+  progressMessage: string | null;
+  failureReason: string | null;
+  blockedByTaskId: string | null;
+  blockedReason: string | null;
 }
 
 export interface DagEdgeView {
@@ -301,11 +313,23 @@ export function buildDagView(tasks: TaskDocument[]): DagView {
       priority: task.priority,
       layer,
       dependsOn: task.dependsOn.map((d) => d.toString()),
+      handlerType: task.handlerType ?? null,
       attempts: task.attempts,
       maxAttempts: task.maxAttempts,
       claimedBy: task.claimedBy ? task.claimedBy.toString() : null,
       workerId: task.workerId,
       leaseExpiresAt: task.leaseExpiresAt,
+      lastHeartbeatAt: task.lastHeartbeatAt ?? null,
+      startedAt: task.startedAt ?? null,
+      completedAt: task.completedAt ?? null,
+      failedAt: task.failedAt ?? null,
+      nextRunAt: task.nextRunAt ?? null,
+      fencingGeneration: task.fencingGeneration ?? 0,
+      progress: task.progress ?? 0,
+      progressMessage: task.progressMessage ?? null,
+      failureReason: task.failureReason ?? null,
+      blockedByTaskId: task.blockedByTaskId ? task.blockedByTaskId.toString() : null,
+      blockedReason: task.blockedReason ?? null,
     };
   });
 

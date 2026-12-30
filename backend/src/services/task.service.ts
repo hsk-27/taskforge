@@ -1,7 +1,8 @@
-import { env } from '../config/env.js';
+import { validateHandlerInput } from '../handlers/handlerRegistry.js';
 import { Project } from '../models/project.model.js';
 import {
   Task,
+  type IExecutionHistoryEntry,
   type IExecutionLog,
   type TaskDocument,
   type TaskStatus,
@@ -20,6 +21,17 @@ import {
 } from './dag.service.js';
 import { withProjectGraphLock } from './graphLock.service.js';
 import { assertProjectAccess } from './project.service.js';
+import { claimTaskAtomically } from './taskClaim.service.js';
+import { completeFencedTask, failFencedTask } from './taskExecution.service.js';
+import {
+  propagateTerminalFailures,
+  replayFromFailedNode,
+} from './taskFailurePropagation.service.js';
+import {
+  buildExecutionHistoryEntry,
+  buildExecutionHistoryPush,
+} from './taskLease.service.js';
+import { runRecoverySweep, type RecoverySummary } from './taskRecovery.service.js';
 
 export interface TaskView {
   id: string;
@@ -29,12 +41,28 @@ export interface TaskView {
   status: TaskStatus;
   priority: number;
   dependsOn: string[];
+  handlerType: string | null;
+  inputPayload: Record<string, unknown> | null;
+  outputResult: unknown;
   claimedBy: string | null;
   workerId: string | null;
+  executionId: string | null;
+  fencingGeneration: number;
   leaseExpiresAt: Date | null;
+  startedAt: Date | null;
+  completedAt: Date | null;
+  failedAt: Date | null;
+  lastHeartbeatAt: Date | null;
+  nextRunAt: Date | null;
+  failureReason: string | null;
+  blockedByTaskId: string | null;
+  blockedReason: string | null;
+  progress: number;
+  progressMessage: string | null;
   attempts: number;
   maxAttempts: number;
   executionLogs: IExecutionLog[];
+  executionHistory: IExecutionHistoryEntry[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -48,12 +76,28 @@ export function toTaskView(task: TaskDocument): TaskView {
     status: task.status,
     priority: task.priority,
     dependsOn: task.dependsOn.map((id) => id.toString()),
+    handlerType: task.handlerType ?? null,
+    inputPayload: task.inputPayload ?? null,
+    outputResult: task.outputResult ?? null,
     claimedBy: task.claimedBy ? task.claimedBy.toString() : null,
     workerId: task.workerId,
+    executionId: task.executionId ?? null,
+    fencingGeneration: task.fencingGeneration ?? 0,
     leaseExpiresAt: task.leaseExpiresAt,
+    startedAt: task.startedAt ?? null,
+    completedAt: task.completedAt ?? null,
+    failedAt: task.failedAt ?? null,
+    lastHeartbeatAt: task.lastHeartbeatAt ?? null,
+    nextRunAt: task.nextRunAt ?? null,
+    failureReason: task.failureReason ?? null,
+    blockedByTaskId: task.blockedByTaskId ? task.blockedByTaskId.toString() : null,
+    blockedReason: task.blockedReason ?? null,
+    progress: task.progress ?? 0,
+    progressMessage: task.progressMessage ?? null,
     attempts: task.attempts,
     maxAttempts: task.maxAttempts,
     executionLogs: task.executionLogs,
+    executionHistory: task.executionHistory ?? [],
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
   };
@@ -62,14 +106,16 @@ export function toTaskView(task: TaskDocument): TaskView {
 async function loadProjectDagRefs(projectId: string): Promise<{
   refs: DagNodeRef[];
   statusById: Map<string, TaskStatus>;
+  blockedByMap: Map<string, { rootId: TaskDocument['_id']; title: string }>;
 }> {
   const tasks = await Task.find(
     { projectId: toObjectId(projectId, 'projectId') },
-    { dependsOn: 1, status: 1 }
+    { title: 1, dependsOn: 1, status: 1, blockedByTaskId: 1 }
   ).lean();
 
   const refs: DagNodeRef[] = [];
   const statusById = new Map<string, TaskStatus>();
+  const blockedByMap = new Map<string, { rootId: TaskDocument['_id']; title: string }>();
 
   for (const task of tasks) {
     const id = task._id.toString();
@@ -79,9 +125,17 @@ async function loadProjectDagRefs(projectId: string): Promise<{
       status: task.status,
     });
     statusById.set(id, task.status);
+    if (task.status === 'FAILED') {
+      blockedByMap.set(id, { rootId: task._id, title: task.title });
+    } else if (task.status === 'BLOCKED') {
+      blockedByMap.set(id, {
+        rootId: task.blockedByTaskId ?? task._id,
+        title: task.title,
+      });
+    }
   }
 
-  return { refs, statusById };
+  return { refs, statusById, blockedByMap };
 }
 
 export async function listTasks(
@@ -99,9 +153,7 @@ export async function listTasks(
   }
 
   const sortOrder: Record<string, 1 | -1> =
-    query.sort === 'createdAt'
-      ? { createdAt: 1 }
-      : { priority: -1, createdAt: 1 };
+    query.sort === 'createdAt' ? { createdAt: 1 } : { priority: -1, createdAt: 1 };
 
   const tasks = await Task.find(filter).sort(sortOrder);
   return tasks.map(toTaskView);
@@ -125,16 +177,20 @@ export async function createTask(
     priority: number;
     maxAttempts: number;
     dependsOn: string[];
+    handlerType?: string | null;
+    inputPayload?: Record<string, unknown> | null;
   }
 ): Promise<TaskView> {
   await assertProjectAccess(projectId, userId, ['ADMIN', 'MEMBER']);
+  const handlerType = input.handlerType ?? null;
+  const validatedInput = validateHandlerInput(handlerType, input.inputPayload);
   const projectOid = toObjectId(projectId, 'projectId');
 
   // Serialized under the project graph lock to enforce limits, DAG validity, and deletion safety.
   return withProjectGraphLock(
     projectOid,
     async (ctx) => {
-      const { refs, statusById } = await loadProjectDagRefs(projectId);
+      const { refs, statusById, blockedByMap } = await loadProjectDagRefs(projectId);
       if (refs.length >= MAX_TASKS_PER_PROJECT) {
         throw new AppError(
           400,
@@ -145,9 +201,17 @@ export async function createTask(
       }
 
       const validatedDependsOn = validateDependencies(refs, '__new_task__', input.dependsOn);
-      const initialStatus: TaskStatus = areDependenciesCompleted(statusById, validatedDependsOn)
-        ? 'READY'
-        : 'PENDING';
+      const blockingDepId = validatedDependsOn.find((depId) => {
+        const status = statusById.get(depId);
+        return status === 'FAILED' || status === 'BLOCKED';
+      });
+      const blockingInfo = blockingDepId ? blockedByMap.get(blockingDepId) : undefined;
+
+      const initialStatus: TaskStatus = blockingInfo
+        ? 'BLOCKED'
+        : areDependenciesCompleted(statusById, validatedDependsOn)
+          ? 'READY'
+          : 'PENDING';
 
       ctx.assertStillHeld();
       const task = await Task.create({
@@ -158,12 +222,21 @@ export async function createTask(
         priority: input.priority,
         maxAttempts: input.maxAttempts,
         dependsOn: validatedDependsOn.map((id) => toObjectId(id, 'dependency taskId')),
+        handlerType,
+        inputPayload: validatedInput,
+        blockedByTaskId: blockingInfo ? blockingInfo.rootId : null,
+        blockedReason: blockingInfo
+          ? `Blocked by failed prerequisite "${blockingInfo.title}"`
+          : null,
         needsUnlock: false,
+        needsPropagation: false,
         executionLogs: [
           {
             timestamp: new Date(),
-            level: 'INFO',
-            message: `Task created with initial status ${initialStatus}`,
+            level: blockingInfo ? 'WARN' : 'INFO',
+            message: blockingInfo
+              ? `Task created as BLOCKED by failed prerequisite "${blockingInfo.title}"`
+              : `Task created with initial status ${initialStatus}`,
           },
         ],
       });
@@ -202,6 +275,8 @@ export async function updateTask(
     priority?: number;
     maxAttempts?: number;
     dependsOn?: string[];
+    handlerType?: string | null;
+    inputPayload?: Record<string, unknown> | null;
   }
 ): Promise<TaskView> {
   const initialTask = await Task.findById(toObjectId(taskId, 'taskId'));
@@ -225,14 +300,53 @@ export async function updateTask(
     setFields.maxAttempts = input.maxAttempts;
   }
 
+  const handlerConfigEdited =
+    input.handlerType !== undefined || input.inputPayload !== undefined;
+
+  if (handlerConfigEdited) {
+    if (initialTask.status === 'RUNNING' || initialTask.status === 'COMPLETED') {
+      throw new AppError(
+        409,
+        'INVALID_TASK_STATE',
+        `Cannot modify handler configuration while task is ${initialTask.status}`
+      );
+    }
+    const effectiveHandlerType =
+      input.handlerType !== undefined ? input.handlerType : (initialTask.handlerType ?? null);
+    const effectiveInputPayload =
+      input.inputPayload !== undefined
+        ? input.inputPayload
+        : effectiveHandlerType === null
+          ? null
+          : (initialTask.inputPayload ?? {});
+
+    const validatedInput = validateHandlerInput(effectiveHandlerType, effectiveInputPayload);
+    setFields.handlerType = effectiveHandlerType;
+    setFields.inputPayload = validatedInput;
+  }
+
   // Non-topology edits do not need the project graph lock.
   if (input.dependsOn === undefined) {
+    const filter: Record<string, unknown> = {
+      _id: initialTask._id,
+      projectId: initialTask.projectId,
+    };
+    if (handlerConfigEdited) {
+      filter.status = { $in: ['PENDING', 'READY', 'FAILED', 'BLOCKED'] };
+    }
     const updated = await Task.findOneAndUpdate(
-      { _id: initialTask._id, projectId: initialTask.projectId },
+      filter,
       { $set: setFields },
       { returnDocument: 'after' }
     );
     if (!updated) {
+      if (handlerConfigEdited) {
+        throw new AppError(
+          409,
+          'INVALID_TASK_STATE',
+          'Task state changed concurrently and handler configuration could not be modified'
+        );
+      }
       throw new AppError(404, 'TASK_NOT_FOUND', 'Task not found');
     }
     return toTaskView(updated);
@@ -246,6 +360,26 @@ export async function updateTask(
       const task = await Task.findOne({ _id: initialTask._id, projectId: initialTask.projectId });
       if (!task) {
         throw new AppError(404, 'TASK_NOT_FOUND', 'Task not found');
+      }
+
+      if (handlerConfigEdited) {
+        if (task.status === 'RUNNING' || task.status === 'COMPLETED') {
+          throw new AppError(
+            409,
+            'INVALID_TASK_STATE',
+            `Cannot modify handler configuration while task is ${task.status}`
+          );
+        }
+        const effectiveHandlerType =
+          input.handlerType !== undefined ? input.handlerType : (task.handlerType ?? null);
+        const effectiveInputPayload =
+          input.inputPayload !== undefined
+            ? input.inputPayload
+            : effectiveHandlerType === null
+              ? null
+              : (task.inputPayload ?? {});
+        setFields.handlerType = effectiveHandlerType;
+        setFields.inputPayload = validateHandlerInput(effectiveHandlerType, effectiveInputPayload);
       }
 
       const currentDepIds = task.dependsOn.map((id) => id.toString()).sort();
@@ -266,24 +400,44 @@ export async function updateTask(
           );
         }
 
-        const { refs, statusById } = await loadProjectDagRefs(task.projectId.toString());
-        const validatedDependsOn = validateDependencies(refs, task._id.toString(), requestedDependsOn);
+        const { refs, statusById, blockedByMap } = await loadProjectDagRefs(
+          task.projectId.toString()
+        );
+        const validatedDependsOn = validateDependencies(
+          refs,
+          task._id.toString(),
+          requestedDependsOn
+        );
         setFields.dependsOn = validatedDependsOn.map((id) => toObjectId(id, 'dependency taskId'));
         // Guard against a concurrent worker claiming the task while dependencies are edited.
-        filter.status = { $in: ['PENDING', 'READY', 'FAILED'] };
+        filter.status = { $in: ['PENDING', 'READY', 'FAILED', 'BLOCKED'] };
 
-        if (task.status === 'PENDING' || task.status === 'READY') {
-          const nextStatus: TaskStatus = areDependenciesCompleted(statusById, validatedDependsOn)
-            ? 'READY'
-            : 'PENDING';
+        if (task.status === 'PENDING' || task.status === 'READY' || task.status === 'BLOCKED') {
+          const blockingDepId = validatedDependsOn.find((depId) => {
+            const status = statusById.get(depId);
+            return status === 'FAILED' || status === 'BLOCKED';
+          });
+          const blockingInfo = blockingDepId ? blockedByMap.get(blockingDepId) : undefined;
+          const nextStatus: TaskStatus = blockingInfo
+            ? 'BLOCKED'
+            : areDependenciesCompleted(statusById, validatedDependsOn)
+              ? 'READY'
+              : 'PENDING';
+
+          setFields.blockedByTaskId = blockingInfo ? blockingInfo.rootId : null;
+          setFields.blockedReason = blockingInfo
+            ? `Blocked by failed prerequisite "${blockingInfo.title}"`
+            : null;
           if (nextStatus !== task.status) {
             setFields.status = nextStatus;
             update.$push = buildExecutionLogPush(
-              'INFO',
+              blockingInfo ? 'WARN' : 'INFO',
               `Dependencies updated; status changed to ${nextStatus}`
             );
           }
         }
+      } else if (handlerConfigEdited) {
+        filter.status = { $in: ['PENDING', 'READY', 'FAILED', 'BLOCKED'] };
       }
 
       update.$set = setFields;
@@ -293,7 +447,7 @@ export async function updateTask(
         throw new AppError(
           409,
           'INVALID_TASK_STATE',
-          'Task state changed concurrently and dependencies could not be modified'
+          'Task state changed concurrently and could not be modified'
         );
       }
       return toTaskView(updated);
@@ -366,64 +520,24 @@ export async function getProjectDag(projectId: string, userId: string): Promise<
 export async function reconcileDag(
   projectId: string,
   userId: string
-): Promise<{ unlockedTasks: TaskView[] }> {
+): Promise<{ unlockedTasks: TaskView[]; blockedTasks: TaskView[] }> {
   await assertProjectAccess(projectId, userId, ['ADMIN', 'MEMBER', 'WORKER']);
-  const unlocked = await reconcileProjectReadiness(toObjectId(projectId, 'projectId'));
-  return { unlockedTasks: unlocked.map(toTaskView) };
-}
-
-async function atomicClaimOnce(
-  projectOid: ReturnType<typeof toObjectId>,
-  userOid: ReturnType<typeof toObjectId>,
-  userId: string,
-  input: { leaseDurationMs?: number; workerId?: string }
-): Promise<TaskDocument | null> {
-  const now = new Date();
-  const leaseDurationMs = input.leaseDurationMs ?? env.DEFAULT_LEASE_DURATION_MS;
-  const leaseExpiresAt = new Date(now.getTime() + leaseDurationMs);
-  const workerId = input.workerId ?? null;
-  const workerLabel = workerId ?? `user:${userId}`;
-
-  return Task.findOneAndUpdate(
-    {
-      projectId: projectOid,
-      $or: [
-        { status: 'READY' },
-        {
-          status: 'RUNNING',
-          leaseExpiresAt: { $lt: now },
-          $expr: { $lt: ['$attempts', '$maxAttempts'] },
-        },
-      ],
-    },
-    {
-      $set: {
-        status: 'RUNNING',
-        claimedBy: userOid,
-        workerId,
-        leaseExpiresAt,
-      },
-      $inc: { attempts: 1 },
-      $push: buildExecutionLogPush(
-        'INFO',
-        `Claimed by ${workerLabel} (lease expires at ${leaseExpiresAt.toISOString()})`,
-        now
-      ),
-    },
-    {
-      sort: { priority: -1, createdAt: 1 },
-      returnDocument: 'after',
-    }
-  );
+  const projectOid = toObjectId(projectId, 'projectId');
+  const unlocked = await reconcileProjectReadiness(projectOid);
+  const blocked = await propagateTerminalFailures(projectOid);
+  return {
+    unlockedTasks: unlocked.map(toTaskView),
+    blockedTasks: blocked.map(toTaskView),
+  };
 }
 
 /**
  * Atomically claims the highest-priority READY task (or a stale RUNNING lease
- * with remaining attempts) in a single MongoDB `findOneAndUpdate` operation.
+ * with remaining attempts) via the shared authoritative `claimTaskAtomically`.
  *
- * If nothing is claimable yet, checks for any durable `needsUnlock: true` completed
- * tasks left behind by a crashed completion handler, reconciles readiness, and
- * retries once.
+ * Manual API claims allow `executableOnly: false` so planning-only tasks can
+ * still be claimed by authorized human/API operators, while standalone workers
+ * strictly claim registered `handlerType` tasks.
  */
 export async function claimNextJob(
   projectId: string,
@@ -435,9 +549,15 @@ export async function claimNextJob(
   const projectOid = toObjectId(projectId, 'projectId');
   const userOid = toObjectId(userId, 'userId');
 
-  const firstAttempt = await atomicClaimOnce(projectOid, userOid, userId, input);
+  const firstAttempt = await claimTaskAtomically({
+    projectId: projectOid,
+    claimedBy: userOid,
+    workerId: input.workerId ?? null,
+    leaseDurationMs: input.leaseDurationMs,
+    executableOnly: false,
+  });
   if (firstAttempt) {
-    return toTaskView(firstAttempt);
+    return toTaskView(firstAttempt.task);
   }
 
   const hasDirtyCompleted = await Task.exists({
@@ -447,9 +567,15 @@ export async function claimNextJob(
   });
   if (hasDirtyCompleted) {
     await reconcileProjectReadiness(projectOid);
-    const recoveredAttempt = await atomicClaimOnce(projectOid, userOid, userId, input);
+    const recoveredAttempt = await claimTaskAtomically({
+      projectId: projectOid,
+      claimedBy: userOid,
+      workerId: input.workerId ?? null,
+      leaseDurationMs: input.leaseDurationMs,
+      executableOnly: false,
+    });
     if (recoveredAttempt) {
-      return toTaskView(recoveredAttempt);
+      return toTaskView(recoveredAttempt.task);
     }
   }
 
@@ -508,7 +634,7 @@ export async function completeTask(
   userId: string,
   input: { message?: string; workerId?: string }
 ): Promise<{ task: TaskView; unlockedTasks: TaskView[] }> {
-  const existing = await Task.findById(toObjectId(taskId, 'taskId'));
+  const existing = await Task.findById(toObjectId(taskId, 'taskId')).select('+leaseToken');
   if (!existing) {
     throw new AppError(404, 'TASK_NOT_FOUND', 'Task not found');
   }
@@ -516,148 +642,104 @@ export async function completeTask(
   await assertProjectAccess(existing.projectId.toString(), userId, ['ADMIN', 'WORKER']);
 
   const now = new Date();
-  if (existing.status !== 'RUNNING' || !existing.leaseExpiresAt || existing.leaseExpiresAt < now || !existing.claimedBy || existing.claimedBy.toString() !== userId) {
+  if (
+    existing.status !== 'RUNNING' ||
+    !existing.leaseExpiresAt ||
+    existing.leaseExpiresAt < now ||
+    !existing.claimedBy ||
+    existing.claimedBy.toString() !== userId
+  ) {
     throw buildLeaseConflictError(existing, userId, now);
   }
   assertWorkerIdMatches(existing.workerId, input.workerId);
 
   const userOid = toObjectId(userId, 'userId');
-  const filter: Record<string, unknown> = {
-    _id: existing._id,
-    status: 'RUNNING',
-    claimedBy: userOid,
-    leaseExpiresAt: { $gte: now },
-    // Guard against a stale worker completing a newer claim attempt.
-    attempts: existing.attempts,
-    workerId: existing.workerId,
-  };
-
-  const completed = await Task.findOneAndUpdate(
-    filter,
-    {
-      $set: {
-        status: 'COMPLETED',
-        leaseExpiresAt: null,
-        needsUnlock: true,
+  try {
+    const result = await completeFencedTask({
+      ownership: {
+        taskId: existing._id.toString(),
+        workerId: existing.workerId,
+        leaseToken: existing.leaseToken ?? null,
+        fencingGeneration: existing.fencingGeneration ?? 0,
+        claimedBy: userOid,
+        expectedAttempts: existing.attempts,
       },
-      $push: buildExecutionLogPush('INFO', input.message ?? 'Task completed successfully', now),
-    },
-    { returnDocument: 'after' }
-  );
-
-  if (!completed) {
-    const latest = await Task.findById(existing._id).exec();
-    if (!latest) {
-      throw new AppError(404, 'TASK_NOT_FOUND', 'Task not found');
+      message: input.message,
+      now,
+    });
+    return {
+      task: toTaskView(result.task),
+      unlockedTasks: result.unlockedTasks.map(toTaskView),
+    };
+  } catch (err) {
+    if (err instanceof AppError && err.code === 'LEASE_FENCED') {
+      const latest = await Task.findById(existing._id).exec();
+      if (!latest) {
+        throw new AppError(404, 'TASK_NOT_FOUND', 'Task not found');
+      }
+      throw buildLeaseConflictError(latest, userId, now, existing.attempts);
     }
-    throw buildLeaseConflictError(latest, userId, now, existing.attempts);
+    throw err;
   }
-
-  const unlockedDocs = await reconcileProjectReadiness(completed.projectId);
-  return {
-    task: toTaskView(completed),
-    unlockedTasks: unlockedDocs.map(toTaskView),
-  };
 }
 
 export async function failTask(
   taskId: string,
   userId: string,
   input: { message?: string; workerId?: string }
-): Promise<{ task: TaskView; requeued: boolean }> {
-  const taskOid = toObjectId(taskId, 'taskId');
-  const initial = await Task.findById(taskOid);
-  if (!initial) {
+): Promise<{ task: TaskView; requeued: boolean; blockedTasks: TaskView[] }> {
+  const existing = await Task.findById(toObjectId(taskId, 'taskId')).select('+leaseToken');
+  if (!existing) {
     throw new AppError(404, 'TASK_NOT_FOUND', 'Task not found');
   }
-  let existing = initial;
 
   await assertProjectAccess(existing.projectId.toString(), userId, ['ADMIN', 'WORKER']);
 
-  const initialNow = new Date();
+  const now = new Date();
   if (
     existing.status !== 'RUNNING' ||
     !existing.leaseExpiresAt ||
-    existing.leaseExpiresAt < initialNow ||
+    existing.leaseExpiresAt < now ||
     !existing.claimedBy ||
     existing.claimedBy.toString() !== userId
   ) {
-    throw buildLeaseConflictError(existing, userId, initialNow);
+    throw buildLeaseConflictError(existing, userId, now);
   }
   assertWorkerIdMatches(existing.workerId, input.workerId);
 
   const userOid = toObjectId(userId, 'userId');
-
-  // Re-evaluate once if `maxAttempts` changed concurrently so we never re-queue past the limit.
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const now = new Date();
-    const shouldRetry = existing.attempts < existing.maxAttempts;
-    const nextStatus: TaskStatus = shouldRetry ? 'READY' : 'FAILED';
-
-    const filter: Record<string, unknown> = {
-      _id: existing._id,
-      status: 'RUNNING',
-      claimedBy: userOid,
-      leaseExpiresAt: { $gte: now },
-      attempts: existing.attempts,
-      maxAttempts: existing.maxAttempts,
-      workerId: existing.workerId,
-    };
-
-    const reason = input.message ?? 'Task execution failed';
-    const logMessage = shouldRetry
-      ? `${reason} — re-queued to READY (attempt ${existing.attempts}/${existing.maxAttempts})`
-      : `${reason} — max attempts reached (${existing.attempts}/${existing.maxAttempts}); marked FAILED`;
-    const nextFields = shouldRetry
-      ? { status: nextStatus, claimedBy: null, workerId: null, leaseExpiresAt: null }
-      : { status: nextStatus, leaseExpiresAt: null };
-
-    const updated = await Task.findOneAndUpdate(
-      filter,
-      {
-        $set: nextFields,
-        $push: buildExecutionLogPush(shouldRetry ? 'WARN' : 'ERROR', logMessage, now),
+  try {
+    const result = await failFencedTask({
+      ownership: {
+        taskId: existing._id.toString(),
+        workerId: existing.workerId,
+        leaseToken: existing.leaseToken ?? null,
+        fencingGeneration: existing.fencingGeneration ?? 0,
+        claimedBy: userOid,
+        expectedAttempts: existing.attempts,
       },
-      { returnDocument: 'after' }
-    );
-
-    if (updated) {
-      return {
-        task: toTaskView(updated),
-        requeued: shouldRetry,
-      };
-    }
-
-    const latest = await Task.findById(existing._id).exec();
-    if (!latest) {
-      throw new AppError(404, 'TASK_NOT_FOUND', 'Task not found');
-    }
-
-    const onlyMaxAttemptsChanged =
-      latest.status === 'RUNNING' &&
-      latest.claimedBy?.toString() === userId &&
-      latest.leaseExpiresAt !== null &&
-      latest.leaseExpiresAt >= now &&
-      latest.attempts === existing.attempts &&
-      latest.workerId === existing.workerId &&
-      latest.maxAttempts !== existing.maxAttempts;
-
-    if (onlyMaxAttemptsChanged) {
-      if (attempt === 0) {
-        existing = latest;
-        continue;
+      errorMessage: input.message ?? 'Task execution failed',
+      // API manual fail keeps zero backoff so interactive callers and tests see immediate READY retry.
+      baseDelayMs: 0,
+      maxDelayMs: 0,
+      jitterMs: 0,
+      now,
+    });
+    return {
+      task: toTaskView(result.task),
+      requeued: result.requeued,
+      blockedTasks: result.blockedTasks.map(toTaskView),
+    };
+  } catch (err) {
+    if (err instanceof AppError && err.code === 'LEASE_FENCED') {
+      const latest = await Task.findById(existing._id).exec();
+      if (!latest) {
+        throw new AppError(404, 'TASK_NOT_FOUND', 'Task not found');
       }
-      break;
+      throw buildLeaseConflictError(latest, userId, now, existing.attempts);
     }
-
-    throw buildLeaseConflictError(latest, userId, now, existing.attempts);
+    throw err;
   }
-
-  throw new AppError(
-    409,
-    'TASK_STATE_CHANGED',
-    'Task retry limit changed concurrently; please retry'
-  );
 }
 
 export async function retryFailedTask(taskId: string, userId: string): Promise<TaskView> {
@@ -680,6 +762,18 @@ export async function retryFailedTask(taskId: string, userId: string): Promise<T
       ? 'READY'
       : 'PENDING';
 
+    const now = new Date();
+    const historyEntry = buildExecutionHistoryEntry({
+      executionId: latest.executionId ?? `manual-retry-${now.getTime()}`,
+      attempt: latest.attempts,
+      fencingGeneration: latest.fencingGeneration ?? 0,
+      workerId: latest.workerId,
+      status: 'REPLAYED',
+      startedAt: latest.startedAt ?? null,
+      finishedAt: now,
+      errorMessage: 'Manual retry reset from FAILED',
+    });
+
     ctx.assertStillHeld();
     const retried = await Task.findOneAndUpdate(
       { _id: latest._id, projectId: latest.projectId, status: 'FAILED' },
@@ -689,13 +783,31 @@ export async function retryFailedTask(taskId: string, userId: string): Promise<T
           attempts: 0,
           claimedBy: null,
           workerId: null,
+          leaseToken: null,
           leaseExpiresAt: null,
+          executionId: null,
+          startedAt: null,
+          completedAt: null,
+          failedAt: null,
+          lastHeartbeatAt: null,
+          nextRunAt: null,
+          failureReason: null,
+          blockedByTaskId: null,
+          blockedReason: null,
+          outputResult: null,
+          progress: 0,
+          progressMessage: null,
           needsUnlock: false,
+          needsPropagation: false,
         },
-        $push: buildExecutionLogPush(
-          'INFO',
-          `Manually reset from FAILED to ${nextStatus} with attempts reset to 0`
-        ),
+        $push: {
+          ...buildExecutionLogPush(
+            'INFO',
+            `Manually reset from FAILED to ${nextStatus} with attempts reset to 0`,
+            now
+          ),
+          ...buildExecutionHistoryPush(historyEntry),
+        },
       },
       { returnDocument: 'after' }
     );
@@ -708,38 +820,27 @@ export async function retryFailedTask(taskId: string, userId: string): Promise<T
   });
 }
 
+export async function replayTaskSubgraph(
+  taskId: string,
+  userId: string
+): Promise<{ replayedTasks: TaskView[]; unlockedTasks: TaskView[] }> {
+  const result = await replayFromFailedNode(taskId, userId);
+  return {
+    replayedTasks: result.replayedTasks.map(toTaskView),
+    unlockedTasks: result.unlockedTasks.map(toTaskView),
+  };
+}
+
 /**
- * Transitions expired RUNNING leases whose attempts are exhausted to FAILED and
- * reconciles any durable `needsUnlock: true` completed tasks left by crashed handlers.
+ * Runs a bounded recovery sweep for the project: reaps expired RUNNING leases
+ * (re-queuing with backoff or failing if attempts exhausted), resumes
+ * `needsUnlock`/`needsPropagation` markers, and marks stale workers OFFLINE.
  */
 export async function recoverExpiredLeases(
   projectId: string,
   userId: string
-): Promise<{ failedCount: number; unlockedCount: number }> {
+): Promise<RecoverySummary> {
   await assertProjectAccess(projectId, userId, ['ADMIN', 'WORKER']);
-
   const projectOid = toObjectId(projectId, 'projectId');
-  const now = new Date();
-  const result = await Task.updateMany(
-    {
-      projectId: projectOid,
-      status: 'RUNNING',
-      leaseExpiresAt: { $lt: now },
-      $expr: { $gte: ['$attempts', '$maxAttempts'] },
-    },
-    {
-      $set: {
-        status: 'FAILED',
-        leaseExpiresAt: null,
-      },
-      $push: buildExecutionLogPush(
-        'ERROR',
-        'Lease expired with no remaining attempts; marked FAILED by recovery sweep',
-        now
-      ),
-    }
-  );
-
-  const unlocked = await reconcileProjectReadiness(projectOid);
-  return { failedCount: result.modifiedCount, unlockedCount: unlocked.length };
+  return runRecoverySweep({ projectId: projectOid });
 }

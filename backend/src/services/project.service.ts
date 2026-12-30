@@ -47,6 +47,7 @@ function emptyStatusCounts(): StatusCounts {
     RUNNING: 0,
     COMPLETED: 0,
     FAILED: 0,
+    BLOCKED: 0,
   };
 }
 

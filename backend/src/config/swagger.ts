@@ -4,7 +4,7 @@ export const openApiSpec = {
     title: 'TaskForge API',
     version: '1.0.0',
     description:
-      'Task workflow engine with DAG dependency resolution, cycle detection, and atomic MongoDB job claiming.',
+      'MongoDB-coordinated multi-process DAG workflow orchestration and job execution platform with typed handlers, renewable fenced leases, failure blocking, subgraph replay, and live SSE.',
   },
   servers: [{ url: '/', description: 'Current host' }],
   components: {
@@ -51,6 +51,52 @@ export const openApiSpec = {
           message: { type: 'string' },
         },
       },
+      ExecutionHistoryEntry: {
+        type: 'object',
+        required: [
+          'executionId',
+          'attempt',
+          'fencingGeneration',
+          'workerId',
+          'status',
+          'startedAt',
+          'finishedAt',
+          'durationMs',
+        ],
+        properties: {
+          executionId: { type: 'string' },
+          attempt: { type: 'integer', minimum: 0 },
+          fencingGeneration: { type: 'integer', minimum: 0 },
+          workerId: { type: 'string', nullable: true },
+          status: {
+            type: 'string',
+            enum: ['COMPLETED', 'FAILED', 'CANCELLED', 'LEASE_EXPIRED', 'REPLAYED'],
+          },
+          startedAt: { type: 'string', format: 'date-time', nullable: true },
+          finishedAt: { type: 'string', format: 'date-time' },
+          durationMs: { type: 'integer', minimum: 0, nullable: true },
+          errorMessage: { type: 'string' },
+        },
+      },
+      HandlerMetadata: {
+        type: 'object',
+        required: ['type', 'label', 'description', 'defaultInput'],
+        properties: {
+          type: {
+            type: 'string',
+            enum: [
+              'project_snapshot',
+              'calculate_metrics',
+              'aggregate_report',
+              'build_report',
+              'deterministic_step',
+            ],
+          },
+          label: { type: 'string' },
+          description: { type: 'string' },
+          defaultInput: { type: 'object' },
+        },
+      },
       Task: {
         type: 'object',
         required: [
@@ -61,12 +107,28 @@ export const openApiSpec = {
           'status',
           'priority',
           'dependsOn',
+          'handlerType',
+          'inputPayload',
+          'outputResult',
           'claimedBy',
           'workerId',
+          'executionId',
+          'fencingGeneration',
           'leaseExpiresAt',
+          'startedAt',
+          'completedAt',
+          'failedAt',
+          'lastHeartbeatAt',
+          'nextRunAt',
+          'failureReason',
+          'blockedByTaskId',
+          'blockedReason',
+          'progress',
+          'progressMessage',
           'attempts',
           'maxAttempts',
           'executionLogs',
+          'executionHistory',
           'createdAt',
           'updatedAt',
         ],
@@ -77,18 +139,37 @@ export const openApiSpec = {
           description: { type: 'string' },
           status: {
             type: 'string',
-            enum: ['PENDING', 'READY', 'RUNNING', 'COMPLETED', 'FAILED'],
+            enum: ['PENDING', 'READY', 'RUNNING', 'COMPLETED', 'FAILED', 'BLOCKED'],
           },
           priority: { type: 'integer', minimum: 1, maximum: 10 },
           dependsOn: { type: 'array', maxItems: 50, items: { type: 'string' } },
+          handlerType: { type: 'string', nullable: true },
+          inputPayload: { type: 'object', nullable: true },
+          outputResult: { nullable: true },
           claimedBy: { type: 'string', nullable: true },
           workerId: { type: 'string', nullable: true },
+          executionId: { type: 'string', nullable: true },
+          fencingGeneration: { type: 'integer', minimum: 0 },
           leaseExpiresAt: { type: 'string', format: 'date-time', nullable: true },
+          startedAt: { type: 'string', format: 'date-time', nullable: true },
+          completedAt: { type: 'string', format: 'date-time', nullable: true },
+          failedAt: { type: 'string', format: 'date-time', nullable: true },
+          lastHeartbeatAt: { type: 'string', format: 'date-time', nullable: true },
+          nextRunAt: { type: 'string', format: 'date-time', nullable: true },
+          failureReason: { type: 'string', nullable: true },
+          blockedByTaskId: { type: 'string', nullable: true },
+          blockedReason: { type: 'string', nullable: true },
+          progress: { type: 'integer', minimum: 0, maximum: 100 },
+          progressMessage: { type: 'string', nullable: true },
           attempts: { type: 'integer' },
           maxAttempts: { type: 'integer' },
           executionLogs: {
             type: 'array',
             items: { $ref: '#/components/schemas/ExecutionLog' },
+          },
+          executionHistory: {
+            type: 'array',
+            items: { $ref: '#/components/schemas/ExecutionHistoryEntry' },
           },
           createdAt: { type: 'string', format: 'date-time' },
           updatedAt: { type: 'string', format: 'date-time' },
@@ -96,13 +177,16 @@ export const openApiSpec = {
       },
       StatusCounts: {
         type: 'object',
-        required: ['PENDING', 'READY', 'RUNNING', 'COMPLETED', 'FAILED'],
+        required: ['PENDING', 'READY', 'RUNNING', 'COMPLETED', 'FAILED', 'BLOCKED'],
         properties: {
           PENDING: { type: 'integer' },
           READY: { type: 'integer' },
           RUNNING: { type: 'integer' },
           COMPLETED: { type: 'integer' },
           FAILED: { type: 'integer' },
+          BLOCKED: { type: 'integer' },
+        },
+      },
       Report: {
         type: 'object',
         required: [
@@ -208,25 +292,52 @@ export const openApiSpec = {
           'priority',
           'layer',
           'dependsOn',
+          'handlerType',
           'attempts',
           'maxAttempts',
           'claimedBy',
           'workerId',
           'leaseExpiresAt',
+          'lastHeartbeatAt',
+          'startedAt',
+          'completedAt',
+          'failedAt',
+          'nextRunAt',
+          'fencingGeneration',
+          'progress',
+          'progressMessage',
+          'failureReason',
+          'blockedByTaskId',
+          'blockedReason',
         ],
         properties: {
           id: { type: 'string' },
           title: { type: 'string' },
           description: { type: 'string' },
-          status: { type: 'string', enum: ['PENDING', 'READY', 'RUNNING', 'COMPLETED', 'FAILED'] },
+          status: {
+            type: 'string',
+            enum: ['PENDING', 'READY', 'RUNNING', 'COMPLETED', 'FAILED', 'BLOCKED'],
+          },
           priority: { type: 'integer', minimum: 1, maximum: 10 },
           layer: { type: 'integer', minimum: 0 },
           dependsOn: { type: 'array', items: { type: 'string' } },
+          handlerType: { type: 'string', nullable: true },
           attempts: { type: 'integer' },
           maxAttempts: { type: 'integer' },
           claimedBy: { type: 'string', nullable: true },
           workerId: { type: 'string', nullable: true },
           leaseExpiresAt: { type: 'string', format: 'date-time', nullable: true },
+          lastHeartbeatAt: { type: 'string', format: 'date-time', nullable: true },
+          startedAt: { type: 'string', format: 'date-time', nullable: true },
+          completedAt: { type: 'string', format: 'date-time', nullable: true },
+          failedAt: { type: 'string', format: 'date-time', nullable: true },
+          nextRunAt: { type: 'string', format: 'date-time', nullable: true },
+          fencingGeneration: { type: 'integer', minimum: 0 },
+          progress: { type: 'integer', minimum: 0, maximum: 100 },
+          progressMessage: { type: 'string', nullable: true },
+          failureReason: { type: 'string', nullable: true },
+          blockedByTaskId: { type: 'string', nullable: true },
+          blockedReason: { type: 'string', nullable: true },
         },
       },
       DagResponse: {
@@ -261,9 +372,7 @@ export const openApiSpec = {
         tags: ['System'],
         summary: 'Liveness probe confirming process responsiveness',
         security: [],
-        responses: {
-          '200': { description: 'Process alive' },
-        },
+        responses: { '200': { description: 'Process alive' } },
       },
     },
     '/health/ready': {
@@ -285,6 +394,31 @@ export const openApiSpec = {
         responses: {
           '200': { description: 'Service and database healthy' },
           '503': { description: 'Database disconnected' },
+        },
+      },
+    },
+    '/api/handlers': {
+      get: {
+        tags: ['Handlers'],
+        summary: 'List registered deterministic task execution handlers and default inputs',
+        responses: {
+          '200': {
+            description: 'Registered handler catalog',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['handlers'],
+                  properties: {
+                    handlers: {
+                      type: 'array',
+                      items: { $ref: '#/components/schemas/HandlerMetadata' },
+                    },
+                  },
+                },
+              },
+            },
+          },
         },
       },
     },
@@ -387,8 +521,12 @@ export const openApiSpec = {
               'application/json': {
                 schema: {
                   type: 'object',
+                  required: ['projects'],
                   properties: {
-                    projects: { type: 'array', items: { $ref: '#/components/schemas/ProjectSummary' } },
+                    projects: {
+                      type: 'array',
+                      items: { $ref: '#/components/schemas/ProjectSummary' },
+                    },
                   },
                 },
               },
@@ -421,6 +559,7 @@ export const openApiSpec = {
               'application/json': {
                 schema: {
                   type: 'object',
+                  required: ['project'],
                   properties: { project: { $ref: '#/components/schemas/ProjectDetail' } },
                 },
               },
@@ -441,6 +580,7 @@ export const openApiSpec = {
               'application/json': {
                 schema: {
                   type: 'object',
+                  required: ['project'],
                   properties: { project: { $ref: '#/components/schemas/ProjectDetail' } },
                 },
               },
@@ -525,7 +665,10 @@ export const openApiSpec = {
           {
             name: 'status',
             in: 'query',
-            schema: { type: 'string', enum: ['PENDING', 'READY', 'RUNNING', 'COMPLETED', 'FAILED'] },
+            schema: {
+              type: 'string',
+              enum: ['PENDING', 'READY', 'RUNNING', 'COMPLETED', 'FAILED', 'BLOCKED'],
+            },
           },
           { name: 'sort', in: 'query', schema: { type: 'string', enum: ['priority', 'createdAt'] } },
         ],
@@ -533,7 +676,7 @@ export const openApiSpec = {
       },
       post: {
         tags: ['Tasks'],
-        summary: 'Create task with optional DAG dependencies (ADMIN or MEMBER)',
+        summary: 'Create task with optional DAG dependencies and execution handler (ADMIN or MEMBER)',
         parameters: [{ name: 'projectId', in: 'path', required: true, schema: { type: 'string' } }],
         requestBody: {
           required: true,
@@ -548,6 +691,8 @@ export const openApiSpec = {
                   priority: { type: 'integer', minimum: 1, maximum: 10, default: 5 },
                   maxAttempts: { type: 'integer', minimum: 1, maximum: 10, default: 3 },
                   dependsOn: { type: 'array', maxItems: 50, items: { type: 'string' } },
+                  handlerType: { type: 'string', nullable: true },
+                  inputPayload: { type: 'object', nullable: true },
                 },
               },
             },
@@ -555,7 +700,7 @@ export const openApiSpec = {
         },
         responses: {
           '201': { description: 'Task created' },
-          '400': { description: 'Invalid dependency or cyclic graph' },
+          '400': { description: 'Invalid dependency, handler input, or cyclic graph' },
         },
       },
     },
@@ -581,18 +726,19 @@ export const openApiSpec = {
     '/api/projects/{projectId}/dag/reconcile': {
       post: {
         tags: ['DAG'],
-        summary: 'Reconcile readiness for PENDING tasks from authoritative completed prerequisites',
+        summary: 'Reconcile readiness and failure blocking from authoritative MongoDB state',
         parameters: [{ name: 'projectId', in: 'path', required: true, schema: { type: 'string' } }],
         responses: {
           '200': {
-            description: 'Unlocked tasks list',
+            description: 'Unlocked and newly blocked tasks',
             content: {
               'application/json': {
                 schema: {
                   type: 'object',
-                  required: ['unlockedTasks'],
+                  required: ['unlockedTasks', 'blockedTasks'],
                   properties: {
                     unlockedTasks: { type: 'array', items: { $ref: '#/components/schemas/Task' } },
+                    blockedTasks: { type: 'array', items: { $ref: '#/components/schemas/Task' } },
                   },
                 },
               },
@@ -642,7 +788,7 @@ export const openApiSpec = {
     '/api/projects/{projectId}/jobs/recover': {
       post: {
         tags: ['Jobs'],
-        summary: 'Sweep expired RUNNING leases with exhausted attempts to FAILED',
+        summary: 'Run bounded recovery sweep for expired leases, unlock/propagation markers, and stale workers',
         parameters: [{ name: 'projectId', in: 'path', required: true, schema: { type: 'string' } }],
         responses: {
           '200': {
@@ -651,10 +797,19 @@ export const openApiSpec = {
               'application/json': {
                 schema: {
                   type: 'object',
-                  required: ['failedCount', 'unlockedCount'],
+                  required: [
+                    'requeuedCount',
+                    'failedCount',
+                    'unlockedCount',
+                    'blockedCount',
+                    'staleWorkersMarkedOffline',
+                  ],
                   properties: {
+                    requeuedCount: { type: 'integer', minimum: 0 },
                     failedCount: { type: 'integer', minimum: 0 },
                     unlockedCount: { type: 'integer', minimum: 0 },
+                    blockedCount: { type: 'integer', minimum: 0 },
+                    staleWorkersMarkedOffline: { type: 'integer', minimum: 0 },
                   },
                 },
               },
@@ -666,13 +821,13 @@ export const openApiSpec = {
     '/api/tasks/{taskId}': {
       get: {
         tags: ['Tasks'],
-        summary: 'Get task details and execution logs',
+        summary: 'Get task details, execution output, logs, and history',
         parameters: [{ name: 'taskId', in: 'path', required: true, schema: { type: 'string' } }],
         responses: { '200': { description: 'Task detail' } },
       },
       patch: {
         tags: ['Tasks'],
-        summary: 'Update task fields or dependencies with cycle detection',
+        summary: 'Update task fields, handler config, or dependencies with cycle detection',
         parameters: [{ name: 'taskId', in: 'path', required: true, schema: { type: 'string' } }],
         requestBody: {
           required: true,
@@ -686,6 +841,8 @@ export const openApiSpec = {
                   priority: { type: 'integer', minimum: 1, maximum: 10 },
                   maxAttempts: { type: 'integer', minimum: 1, maximum: 10 },
                   dependsOn: { type: 'array', maxItems: 50, items: { type: 'string' } },
+                  handlerType: { type: 'string', nullable: true },
+                  inputPayload: { type: 'object', nullable: true },
                 },
               },
             },
@@ -693,10 +850,10 @@ export const openApiSpec = {
         },
         responses: {
           '200': { description: 'Task updated' },
-          '400': { description: 'Invalid dependency or cyclic dependency rejected' },
+          '400': { description: 'Invalid dependency, handler input, or cyclic dependency rejected' },
           '403': { description: 'Insufficient project role' },
           '404': { description: 'Task not found' },
-          '409': { description: 'Dependencies cannot be edited while task is RUNNING or COMPLETED' },
+          '409': { description: 'Config/dependencies cannot be edited while RUNNING or COMPLETED' },
         },
       },
       delete: {
@@ -754,7 +911,7 @@ export const openApiSpec = {
     '/api/tasks/{taskId}/fail': {
       post: {
         tags: ['Jobs'],
-        summary: 'Fail a leased RUNNING task (re-queues to READY if attempts remain)',
+        summary: 'Fail a leased RUNNING task (re-queues to READY or marks FAILED and blocks downstream)',
         parameters: [{ name: 'taskId', in: 'path', required: true, schema: { type: 'string' } }],
         requestBody: {
           content: {
@@ -776,10 +933,11 @@ export const openApiSpec = {
               'application/json': {
                 schema: {
                   type: 'object',
-                  required: ['task', 'requeued'],
+                  required: ['task', 'requeued', 'blockedTasks'],
                   properties: {
                     task: { $ref: '#/components/schemas/Task' },
                     requeued: { type: 'boolean' },
+                    blockedTasks: { type: 'array', items: { $ref: '#/components/schemas/Task' } },
                   },
                 },
               },
@@ -794,13 +952,40 @@ export const openApiSpec = {
     '/api/tasks/{taskId}/retry': {
       post: {
         tags: ['Tasks'],
-        summary: 'Manually reset a FAILED task back to READY (or PENDING if prerequisites incomplete)',
+        summary: 'Manually reset a single FAILED task back to READY (or PENDING if prerequisites incomplete)',
         parameters: [{ name: 'taskId', in: 'path', required: true, schema: { type: 'string' } }],
         responses: {
           '200': { description: 'Task reset to READY or PENDING' },
           '403': { description: 'ADMIN or MEMBER role required' },
           '404': { description: 'Task not found' },
           '409': { description: 'Only FAILED tasks can be manually retried' },
+        },
+      },
+    },
+    '/api/tasks/{taskId}/replay': {
+      post: {
+        tags: ['Tasks'],
+        summary: 'Replay a FAILED or BLOCKED task and its entire downstream subgraph without rerunning unaffected upstream branches',
+        parameters: [{ name: 'taskId', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: {
+          '200': {
+            description: 'Subgraph reset and eligible root tasks unlocked',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['replayedTasks', 'unlockedTasks'],
+                  properties: {
+                    replayedTasks: { type: 'array', items: { $ref: '#/components/schemas/Task' } },
+                    unlockedTasks: { type: 'array', items: { $ref: '#/components/schemas/Task' } },
+                  },
+                },
+              },
+            },
+          },
+          '403': { description: 'ADMIN or MEMBER role required' },
+          '404': { description: 'Task not found' },
+          '409': { description: 'Task not FAILED/BLOCKED or a downstream task is RUNNING' },
         },
       },
     },

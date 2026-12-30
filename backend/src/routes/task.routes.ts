@@ -13,3 +13,4 @@ taskRouter.delete('/:taskId', taskController.deleteTask);
 taskRouter.post('/:taskId/complete', taskController.completeTask);
 taskRouter.post('/:taskId/fail', taskController.failTask);
 taskRouter.post('/:taskId/retry', taskController.retryTask);
+taskRouter.post('/:taskId/replay', taskController.replayTask);

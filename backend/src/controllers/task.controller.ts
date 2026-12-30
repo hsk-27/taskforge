@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import { listHandlerMetadata } from '../handlers/handlerRegistry.js';
 import { getAuthUser } from '../middleware/auth.middleware.js';
 import * as taskService from '../services/task.service.js';
 import {
@@ -99,9 +100,20 @@ export async function failTask(req: Request, res: Response): Promise<void> {
   res.status(200).json(result);
 }
 
+export async function listHandlers(_req: Request, res: Response): Promise<void> {
+  res.status(200).json({ handlers: listHandlerMetadata() });
+}
+
 export async function retryTask(req: Request, res: Response): Promise<void> {
   const user = getAuthUser(req);
   const { taskId } = taskIdParamSchema.parse(req.params);
   const task = await taskService.retryFailedTask(taskId, user.id);
   res.status(200).json({ task });
+}
+
+export async function replayTask(req: Request, res: Response): Promise<void> {
+  const user = getAuthUser(req);
+  const { taskId } = taskIdParamSchema.parse(req.params);
+  const result = await taskService.replayTaskSubgraph(taskId, user.id);
+  res.status(200).json(result);
 }

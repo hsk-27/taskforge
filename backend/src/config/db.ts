@@ -23,3 +23,19 @@ export function getDatabaseStatus(): { connected: boolean; state: string } {
     state: READY_STATE_LABELS[readyState] ?? 'unknown',
   };
 }
+
+/**
+ * Checks whether the current MongoDB connection targets a replica set (required
+ * for Change Streams and multi-document transactions).
+ */
+export async function supportsReplicaSetFeatures(): Promise<boolean> {
+  if (mongoose.connection.readyState !== 1 || !mongoose.connection.db) {
+    return false;
+  }
+  try {
+    const info = await mongoose.connection.db.admin().command({ hello: 1 });
+    return typeof info.setName === 'string' && info.setName.length > 0;
+  } catch {
+    return false;
+  }
+}

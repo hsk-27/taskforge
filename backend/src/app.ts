@@ -6,7 +6,9 @@ import { getDatabaseStatus } from './config/db.js';
 import { env } from './config/env.js';
 import { openApiSpec } from './config/swagger.js';
 import { errorHandler, notFoundHandler } from './middleware/error.middleware.js';
+import { authenticate } from './middleware/auth.middleware.js';
 import { requestContext } from './middleware/requestContext.middleware.js';
+import * as taskController from './controllers/task.controller.js';
 import { authRouter } from './routes/auth.routes.js';
 import { projectRouter } from './routes/project.routes.js';
 import { taskRouter } from './routes/task.routes.js';
@@ -67,6 +69,7 @@ export function createApp(): express.Express {
   );
 
   app.use('/api/auth', authRouter);
+  app.get('/api/handlers', authenticate, taskController.listHandlers);
   app.use('/api/projects', projectRouter);
   app.use('/api/tasks', taskRouter);
 

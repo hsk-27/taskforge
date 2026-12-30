@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { HANDLER_TYPES } from '../handlers/types.js';
 import { ROLES } from '../models/user.model.js';
 import { TASK_STATUSES } from '../models/task.model.js';
 
@@ -59,12 +60,16 @@ export const listTasksQuerySchema = z.object({
   sort: z.enum(['priority', 'createdAt']).optional().default('priority'),
 });
 
+const inputPayloadSchema = z.record(z.unknown()).nullable().optional();
+
 export const createTaskSchema = z.object({
   title: z.string().trim().min(1).max(160),
   description: z.string().trim().max(1000).optional().default(''),
   priority: z.number().int().min(1).max(10).optional().default(5),
   maxAttempts: z.number().int().min(1).max(10).optional().default(3),
   dependsOn: z.array(objectIdSchema).max(50, 'Maximum 50 dependencies per task').optional().default([]),
+  handlerType: z.enum(HANDLER_TYPES).nullable().optional().default(null),
+  inputPayload: inputPayloadSchema,
 });
 
 export const updateTaskSchema = z
@@ -74,6 +79,8 @@ export const updateTaskSchema = z
     priority: z.number().int().min(1).max(10).optional(),
     maxAttempts: z.number().int().min(1).max(10).optional(),
     dependsOn: z.array(objectIdSchema).max(50, 'Maximum 50 dependencies per task').optional(),
+    handlerType: z.enum(HANDLER_TYPES).nullable().optional(),
+    inputPayload: inputPayloadSchema,
   })
   .refine(
     (data) =>
@@ -81,7 +88,9 @@ export const updateTaskSchema = z
       data.description !== undefined ||
       data.priority !== undefined ||
       data.maxAttempts !== undefined ||
-      data.dependsOn !== undefined,
+      data.dependsOn !== undefined ||
+      data.handlerType !== undefined ||
+      data.inputPayload !== undefined,
     { message: 'At least one field must be provided for update' }
   );
 

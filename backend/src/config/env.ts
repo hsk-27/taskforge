@@ -90,6 +90,18 @@ const rawEnvSchema = z
       .default('7d'),
     CORS_ORIGIN: z.string().default('http://localhost:5173'),
     DEFAULT_LEASE_DURATION_MS: z.coerce.number().int().min(1000).max(3_600_000).default(30_000),
+    WORKER_ID: z.string().trim().min(1).max(120).optional(),
+    WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(64).default(2),
+    WORKER_POLL_INTERVAL_MS: z.coerce.number().int().min(50).max(60_000).default(1000),
+    WORKER_MAX_POLL_BACKOFF_MS: z.coerce.number().int().min(100).max(60_000).default(5000),
+    WORKER_HEARTBEAT_INTERVAL_MS: z.coerce.number().int().min(200).max(120_000).optional(),
+    WORKER_STALE_MS: z.coerce.number().int().min(1000).max(300_000).default(30_000),
+    WORKER_RECOVERY_INTERVAL_MS: z.coerce.number().int().min(500).max(300_000).default(10_000),
+    RETRY_BASE_DELAY_MS: z.coerce.number().int().min(0).max(60_000).default(1000),
+    RETRY_MAX_DELAY_MS: z.coerce.number().int().min(0).max(3_600_000).default(30_000),
+    RETRY_JITTER_MS: z.coerce.number().int().min(0).max(60_000).default(500),
+    SHUTDOWN_GRACE_MS: z.coerce.number().int().min(500).max(60_000).default(10_000),
+    MAX_SSE_CONNECTIONS: z.coerce.number().int().min(1).max(1000).default(100),
     COOKIE_SECURE: z.string().optional(),
     TRUST_PROXY: z.string().optional(),
     AUTH_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).max(3_600_000).default(15 * 60_000),
@@ -135,6 +147,18 @@ export interface EnvConfig {
   JWT_REFRESH_EXPIRES_IN: string;
   CORS_ORIGIN: string;
   DEFAULT_LEASE_DURATION_MS: number;
+  WORKER_ID?: string;
+  WORKER_CONCURRENCY: number;
+  WORKER_POLL_INTERVAL_MS: number;
+  WORKER_MAX_POLL_BACKOFF_MS: number;
+  WORKER_HEARTBEAT_INTERVAL_MS: number;
+  WORKER_STALE_MS: number;
+  WORKER_RECOVERY_INTERVAL_MS: number;
+  RETRY_BASE_DELAY_MS: number;
+  RETRY_MAX_DELAY_MS: number;
+  RETRY_JITTER_MS: number;
+  SHUTDOWN_GRACE_MS: number;
+  MAX_SSE_CONNECTIONS: number;
   COOKIE_SECURE: boolean;
   TRUST_PROXY: boolean | number | string;
   AUTH_RATE_LIMIT_WINDOW_MS: number;
@@ -176,6 +200,23 @@ export function validateEnv(rawEnv: NodeJS.ProcessEnv): EnvConfig {
     JWT_REFRESH_EXPIRES_IN: data.JWT_REFRESH_EXPIRES_IN,
     CORS_ORIGIN: data.CORS_ORIGIN,
     DEFAULT_LEASE_DURATION_MS: data.DEFAULT_LEASE_DURATION_MS,
+    ...(data.WORKER_ID ? { WORKER_ID: data.WORKER_ID } : {}),
+    WORKER_CONCURRENCY: data.WORKER_CONCURRENCY,
+    WORKER_POLL_INTERVAL_MS: data.WORKER_POLL_INTERVAL_MS,
+    WORKER_MAX_POLL_BACKOFF_MS: Math.max(
+      data.WORKER_POLL_INTERVAL_MS,
+      data.WORKER_MAX_POLL_BACKOFF_MS
+    ),
+    WORKER_HEARTBEAT_INTERVAL_MS:
+      data.WORKER_HEARTBEAT_INTERVAL_MS ??
+      Math.max(200, Math.floor(data.DEFAULT_LEASE_DURATION_MS / 3)),
+    WORKER_STALE_MS: data.WORKER_STALE_MS,
+    WORKER_RECOVERY_INTERVAL_MS: data.WORKER_RECOVERY_INTERVAL_MS,
+    RETRY_BASE_DELAY_MS: data.RETRY_BASE_DELAY_MS,
+    RETRY_MAX_DELAY_MS: Math.max(data.RETRY_BASE_DELAY_MS, data.RETRY_MAX_DELAY_MS),
+    RETRY_JITTER_MS: data.RETRY_JITTER_MS,
+    SHUTDOWN_GRACE_MS: data.SHUTDOWN_GRACE_MS,
+    MAX_SSE_CONNECTIONS: data.MAX_SSE_CONNECTIONS,
     COOKIE_SECURE: cookieSecureParsed.data,
     TRUST_PROXY: parseTrustProxy(data.TRUST_PROXY),
     AUTH_RATE_LIMIT_WINDOW_MS: data.AUTH_RATE_LIMIT_WINDOW_MS,
