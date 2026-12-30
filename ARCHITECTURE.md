@@ -35,10 +35,11 @@ Strict flat flow: `src/routes` → `src/controllers` → `src/services` → `src
 - **Proxy & header safety**: `docker-compose.yml` binds the backend port to `127.0.0.1` by default (`BACKEND_BIND_HOST`) so callers cannot bypass Nginx to spoof `X-Forwarded-For`. `X-Request-Id` accepts only `/^[A-Za-z0-9._:-]{1,128}$/`. Structured logs redact secrets and preserve `Error.code` without stack traces.
 
 ## Frontend Structure
-- `src/context/AuthContext.tsx`: session state with `sessionEpochRef` race guard and `BroadcastChannel` cross-tab sign-out.
-- `src/lib/api.ts`: typed fetch wrapper with `credentials: 'include'`, single-flight refresh, and server `Date`-header clock sync (`getServerNowMs`).
-- `src/components/`: `Layout`, `AuthShell`, `TaskBoard`, `ProjectSettingsModal`, `TaskModal`, `LogsDrawer`, `MembersPanel`, `DagSimulatorView` (`dag/dagGeometry.ts`, `dag/DagNodeCard.tsx`, `dag/WorkerSimulatorPanel.tsx`), `ui/` (`BrandMark`, `ConfirmDialog`, `ErrorBoundary`, `StatusSegmentBar`, `ToastProvider`, hooks).
-- `src/types/api.ts`: response/entity types verified against backend responses by `backend/tests/contracts.test.ts`.
+- `src/context/AuthContext.tsx`: session state using shared `sessionEpoch` guards from `api.ts` and `BroadcastChannel` cross-tab sign-out (wrapped in `try/catch`).
+- `src/lib/api.ts`: typed fetch wrapper with `credentials: 'include'`, single-flight refresh serialized across tabs via `navigator.locks` when available, transient error handling (`429`/`5xx`/network errors do not force logout), and server `Date`-header clock sync (`getServerNowMs`).
+- `src/components/`: `Layout`, `AuthShell`, `TaskBoard`, `ProjectSettingsModal`, `TaskModal`, `LogsDrawer`, `MembersPanel`, `DagSimulatorView` (`dag/dagGeometry.ts` with dynamic detour bottom padding, `dag/DagNodeCard.tsx`, `dag/WorkerSimulatorPanel.tsx`), `ui/` (`BrandMark`, `ConfirmDialog`, `ErrorBoundary`, `StatusSegmentBar`, `ToastProvider`, stacked `useDialogFocus`, hooks).
+- `src/types/api.ts`: response/entity types verified against backend responses and OpenAPI `required[]` schemas by `backend/tests/contracts.test.ts`.
+- **Unwired API utility routes** (exposed for ops/CLI/tests, not called by the UI): `GET /api/auth/me`, `GET /api/tasks/:taskId`, `POST /api/projects/:projectId/dag/reconcile`, `/health*`.
 
 ## Verification Gate
 Run from repo root:
